@@ -65,13 +65,14 @@ You don't need a server to start. Each level adds one capability and can be repl
 | Level | Adds | What we use | Swap for |
 | --- | --- | --- | --- |
 | 0. Files | Cards and receipts in the repository | Markdown in [`cartable/`](cartable/) | Any folder versioned with the code |
-| 1. Board | A shared view for humans | Vikunja (self-hosted) | Any board with an API |
+| 1. Board | A shared view for humans | Vikunja (self-hosted) or GitHub Projects | Any board with an API |
 | 2. Queue | Execution order, dependencies, isolated workers | The Kanban of [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Any task queue agents can claim from |
 | 3. Memory | Decisions and project history that outlive cards | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any notes system with governed writes |
 
 Details, costs and when to move up a level: [docs/levels.md](docs/levels.md). How we run each level in practice:
 
 - [Vikunja board](docs/vikunja.md): layout, agent account, grants an agent can match.
+- [GitHub Projects board](docs/github-projects.md): issue contracts, Project status field, receipts, grants, and a two-agent verification procedure.
 - [Queue with planner and isolated workers](docs/hermes.md), with an [example worker configuration](examples/workers.example.yaml).
 - [Obsidian memory](docs/obsidian.md): bridging repositories to project notes, closing the loop when a card closes, governed agent access.
 
