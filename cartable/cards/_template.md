@@ -3,6 +3,7 @@ id: "0000"
 status: draft          # draft | ready | in_progress | review | human_review | blocked | done
 repo: ""
 base: ""               # branch or commit the work starts from
+owner: ""              # person driving this card; empty until claimed
 roles:                 # harness and model, or a person
   orchestrator: ""
   planner: ""

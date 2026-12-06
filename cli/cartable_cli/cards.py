@@ -46,6 +46,18 @@ _RECEIPT_HEAD = re.compile(
     r"(\d{4}-\d{2}-\d{2})\s*$"
 )
 _H2 = re.compile(r"^##\s+")
+_WHO_LINE = re.compile(r"^-\s+Who:\s*(.*?)\s*$")
+_DID_LINE = re.compile(r"^-\s+Did:\s*(.*?)\s*$")
+_GRANT_COMMIT = re.compile(r"^Grants `[a-z]+` for commit [0-9a-fA-F]{7,64}\.$")
+_GRANT_TRUE = re.compile(r"^Grants `[a-z]+` = true\.$")
+_PREFIX_RE = re.compile(r"[a-z][a-z0-9]{0,7}\Z")
+# Shared filename key. The id is the leading number, or prefix-number.
+# `0042-slug.md` is 0042; `a-0042-slug.md` is a-0042. The first hyphen
+# segment alone is not an id: looking up `a` or `0042` must not find `a-0042`.
+_CARD_FILENAME = re.compile(
+    r"^(?:(?P<prefix>[a-z][a-z0-9]{0,7})-)?(?P<number>[0-9]+)-(?P<slug>.+)\.md\Z"
+)
+_APPROVER_ITEM = re.compile(r"^\s*[-*]\s+(\S.*?)\s*$")
 
 DECISIONS_MD = (
     "# Decisions\n"
@@ -64,6 +76,9 @@ class Receipt:
     state: dict[str, str] = field(default_factory=dict)
     state_line: int | None = None
     state_errors: list[str] = field(default_factory=list)
+    who: str = ""
+    who_line: int | None = None
+    dids: list[str] = field(default_factory=list)
 
 
 def today() -> str:
@@ -206,26 +221,62 @@ def iter_card_paths(cards: Path) -> list[Path]:
         if not path.name.startswith("_") and path.is_file()
     ]
 
-    def sort_key(path: Path) -> tuple[int, int, str]:
-        match = re.match(r"^(\d+)", path.stem)
-        if match:
-            return (0, int(match.group(1)), path.name)
-        return (1, 0, path.name)
+    def sort_key(path: Path) -> tuple[int, str, int, str]:
+        parsed = parse_card_filename(path.name)
+        if parsed is None:
+            return (1, "", 0, path.name)
+        prefix, _number_text, number, _slug = parsed
+        return (0, prefix or "", number, path.name)
 
     return sorted(paths, key=sort_key)
 
 
-def next_id(cards: Path) -> str:
+def parse_card_filename(name: str) -> tuple[str | None, str, int, str] | None:
+    """Return ``(prefix or None, number text, number, slug)`` for a card file."""
+    match = _CARD_FILENAME.fullmatch(name)
+    if match is None:
+        return None
+    number_text = match.group("number")
+    return match.group("prefix"), number_text, int(number_text), match.group("slug")
+
+
+def card_id_from_name(name: str) -> str | None:
+    """Card id encoded in a file name: ``0001`` or ``a-0001``."""
+    parsed = parse_card_filename(name)
+    if parsed is None:
+        return None
+    prefix, number_text, _number, _slug = parsed
+    if prefix:
+        return f"{prefix}-{number_text}"
+    return number_text
+
+
+def validate_prefix(prefix: str) -> str:
+    if _PREFIX_RE.fullmatch(prefix) is None:
+        raise CartableError(
+            f"invalid id prefix {prefix!r}: expected [a-z][a-z0-9]{{0,7}}"
+        )
+    return prefix
+
+
+def next_id(cards: Path, prefix: str | None = None) -> str:
+    """Next id for one sequence. ``prefix`` numbers ``a-0001`` apart from ``0001``."""
+    if prefix is not None:
+        validate_prefix(prefix)
     highest = 0
     if cards.is_dir():
         for path in cards.glob("*.md"):
-            match = re.match(r"^(\d+)-", path.name)
-            if match:
-                highest = max(highest, int(match.group(1)))
-    return f"{highest + 1:04d}"
+            parsed = parse_card_filename(path.name)
+            if parsed is None or parsed[0] != prefix:
+                continue
+            highest = max(highest, parsed[2])
+    number = f"{highest + 1:04d}"
+    if prefix:
+        return f"{prefix}-{number}"
+    return number
 
 
-def find_card(cartable: Path, card_id: str) -> Path:
+def _reject_card_id(card_id: str) -> None:
     if (
         not card_id
         or card_id.startswith(".")
@@ -234,6 +285,15 @@ def find_card(cartable: Path, card_id: str) -> Path:
         or ".." in card_id
     ):
         raise CartableError(f"invalid card id: {card_id}")
+
+
+def matching_cards(cartable: Path, card_id: str) -> list[Path]:
+    """Every card whose id, file name, or stem is exactly ``card_id``.
+
+    ``0042`` matches ``0042-slug.md`` and a frontmatter id of ``0042``.
+    It does not match ``a-0042``. ``a`` does not match ``a-0042`` either.
+    """
+    _reject_card_id(card_id)
     cards = cartable / "cards"
     if not cards.is_dir():
         raise CartableError("no cartable/cards directory; run cartable init")
@@ -245,14 +305,23 @@ def find_card(cartable: Path, card_id: str) -> Path:
         except CartableError as exc:
             broken.append(f"{path.name}: {exc}")
             continue
+        names = {path.name, path.stem}
         front_id = doc.value("id", default="")
-        stem = path.stem
-        prefix = stem.split("-", 1)[0]
-        if card_id in {front_id, stem, prefix, path.name}:
+        if isinstance(front_id, str) and front_id:
+            names.add(front_id)
+        parsed = card_id_from_name(path.name)
+        if parsed:
+            names.add(parsed)
+        if card_id in names:
             matches.append(path)
     if not matches:
         detail = f"; {broken[0]}" if broken else ""
         raise CartableError(f"card not found: {card_id}{detail}")
+    return matches
+
+
+def find_card(cartable: Path, card_id: str) -> Path:
+    matches = matching_cards(cartable, card_id)
     if len(matches) > 1:
         names = ", ".join(path.name for path in matches)
         raise CartableError(f"ambiguous card id {card_id}: {names}")
@@ -260,11 +329,10 @@ def find_card(cartable: Path, card_id: str) -> Path:
 
 
 def filename_title(path: Path) -> str:
-    stem = path.stem
-    match = re.match(r"^\d+-(.+)$", stem)
-    if match:
-        return match.group(1)
-    return stem
+    parsed = parse_card_filename(path.name)
+    if parsed is not None:
+        return parsed[3]
+    return path.stem
 
 
 def section_info(doc: Document, name: str) -> tuple[int, str] | None:
@@ -293,6 +361,7 @@ def iter_receipts(text: str) -> list[Receipt]:
                 end = cursor
                 break
         state, state_line, errors = _parse_state_lines(lines, start + 1, end)
+        who, who_line, dids = _parse_who_did(lines, start + 1, end)
         receipts.append(
             Receipt(
                 role=role,
@@ -302,9 +371,30 @@ def iter_receipts(text: str) -> list[Receipt]:
                 state=state,
                 state_line=state_line,
                 state_errors=errors,
+                who=who,
+                who_line=who_line,
+                dids=dids,
             )
         )
     return receipts
+
+
+def _parse_who_did(
+    lines: list[str], start: int, end: int
+) -> tuple[str, int | None, list[str]]:
+    who = ""
+    who_line: int | None = None
+    dids: list[str] = []
+    for index in range(start, end):
+        who_match = _WHO_LINE.match(lines[index])
+        if who_match and who_line is None:
+            who = who_match.group(1).strip()
+            who_line = index
+            continue
+        did_match = _DID_LINE.match(lines[index])
+        if did_match:
+            dids.append(did_match.group(1).strip())
+    return who, who_line, dids
 
 
 def _parse_state_lines(
@@ -456,3 +546,56 @@ def grant_did(name: str, value: object) -> str:
         return f"Grants `{name}` for commit {value}."
     written = "true" if value else "false"
     return f"Grants `{name}` = {written}."
+
+
+def is_positive_grant(did: str) -> bool:
+    """A human Did line that records a grant other than ``= false``."""
+    text = did.strip()
+    return _GRANT_COMMIT.fullmatch(text) is not None or _GRANT_TRUE.fullmatch(text) is not None
+
+
+def owner_name(doc: Document) -> str:
+    value = doc.value("owner", default="")
+    if not isinstance(value, str):
+        return ""
+    return one_line(value)
+
+
+def set_owner(doc: Document, name: str) -> None:
+    """Set ``owner``, inserting the field when an older card does not have it."""
+    existing = doc.scalar("owner")
+    if existing is not None and not existing.is_map:
+        doc.set_scalar("owner", name)
+        return
+    if doc.scalar("base") is not None:
+        after = "base"
+    elif doc.scalar("status") is not None:
+        after = "status"
+    else:
+        after = "id"
+    doc.insert_top_level("owner", name, after=after)
+
+
+def load_approvers(cartable: Path) -> list[str] | None:
+    """Names from ``cartable/approvers.md``, or None when that file is absent.
+
+    A Markdown list item is one name (``- alice``). Other lines are ignored.
+    ``cartable init`` does not create the file.
+    """
+    path = cartable / "approvers.md"
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise CartableError("cartable/approvers.md is not a file")
+    names: list[str] = []
+    seen: set[str] = set()
+    for line in blank_comments(read_text(path)).splitlines():
+        match = _APPROVER_ITEM.match(line)
+        if match is None:
+            continue
+        name = one_line(match.group(1))
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names

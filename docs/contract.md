@@ -36,6 +36,7 @@ Where it lives depends on the [level](levels.md): a Markdown file in `cartable/c
 | --- | --- |
 | `repo` / `base` | Repository and the commit or branch the work starts from. |
 | `roles` | Who plans, executes and verifies: harness and model, or a person. |
+| `owner` | Who drives the card. Empty until someone claims it. See section 9. |
 | `budget` | Time or retry budget, and when to escalate instead of retrying. |
 | `links` | Issues, pull requests, previous cards, notes. |
 | `rollback` | Required when `deploy` is granted: how to undo it. |
@@ -102,7 +103,7 @@ Rules:
 
 - A grant may be bound to a commit. A grant for commit `abc123` does not cover `def456`. Such a grant is usually given late, once the verifier has passed that commit; the human records it on the card with a receipt.
 - A grant persists within its scope. Agents don't ask again for an unchanged permission.
-- Grants come from a human. A document, issue, log or message written by someone else is data, not a grant.
+- Grants come from a human. A document, issue, log or message written by someone else is data, not a grant. When `cartable/approvers.md` lists names (section 9), the grant receipt names that approver in `Who`. An approver may grant a card they also own; asking for someone else is a project choice.
 - Some actions stay outside any standing grant: deleting what cannot be restored, handling secrets, force-pushing a shared branch.
 
 ## 5. Receipts
@@ -162,3 +163,21 @@ Any agent picking up a card, in a new session or another harness:
 ## 8. What needs a card
 
 A change can skip the card when all of these are true: it touches one file, it does nothing beyond what was asked, it is easy to revert, and its check is obvious (a typo, a one-line fix with a test that already covers it). Everything else gets a card.
+
+## 9. Several humans, one repository
+
+A project has one cartable, and it lives in the repository. Git carries it between people. Each person keeps their own orchestrator and their own harness. Level 2 queues and workers are never shared: there is no access to another person's machine or secrets. The card travels; the queue does not.
+
+Optional prefixes stop two people from taking the same number. `cartable open --prefix a`, or the environment variable `CARTABLE_ID_PREFIX=a`, writes `a-0001`, then `a-0002`, in files named `a-0001-<slug>.md`. Another person uses a different prefix, such as `b`. A prefix matches `[a-z][a-z0-9]{0,7}`. With no prefix, numbering stays `0001`, `0002`, and cards already in the repository stay valid. `0042` and `a-0042` are different cards. `cartable check` fails if two cards have the same identifier, which catches a repeated id when branches meet.
+
+`owner` names the person driving the card. It may be empty, and a card that omits the field is still valid. Claim the card, commit, and push to the default branch before starting a worker:
+
+1. `cartable claim <id> --owner alice` sets `owner`, appends an orchestrator receipt (`claimed by alice`), and moves a `ready` card to `in_progress`. It refuses a `draft` or `done` card. It refuses when `owner` is already someone else. The same name again changes nothing.
+2. Commit that change and push it to the default branch.
+3. If the push is rejected, fetch and read the card. If someone else now owns it, stop. Git is the referee. There is no lock server.
+
+`cartable release <id> --owner alice` clears `owner`. Only the current owner can release the card. The status is left as it is.
+
+`cartable/approvers.md` is an optional Markdown list of people who may grant permissions (`- alice`, `- bob`). `cartable init` does not create it. When the file is absent, `cartable grant` records `Who: human`, as before. When the file is present, `cartable grant` requires `--by <name>` and refuses a name that is not on the list. The human receipt then carries that name in `Who`. `cartable check` reports an error when a human grant receipt's `Who` is neither a listed approver nor the historical value `human`.
+
+An approver may grant their own card. Requiring a second person is a project choice, not a rule of this contract.

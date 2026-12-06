@@ -53,7 +53,7 @@ cartable/
 
 **Why it works:** every harness can read and write files. Git gives you history, diffs and blame on the state of the work for free, and a card travels with the branch that implements it.
 
-**Limits:** the human has to open files to see what is going on. Two agents working in parallel can conflict on the same card. Nothing tells a worker when it may start.
+**Limits:** the human has to open files to see what is going on. Two agents working in parallel can conflict on the same card ([Several humans, one repository](contract.md#9-several-humans-one-repository)). Nothing tells a worker when it may start.
 
 **Move up when:** you run more than a couple of cards at once, or someone other than you needs to follow the work.
 

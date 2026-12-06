@@ -37,6 +37,13 @@ Create the next `NNNN-slug.md` from the template, with `status: draft` and `id` 
 cartable open --title "Rate limit login" --outcome "POST /login returns 429 on the sixth attempt from one client within a minute."
 ```
 
+An optional prefix gives each person a separate number sequence. The prefix matches `[a-z][a-z0-9]{0,7}`. The id is `<prefix>-NNNN` and the file is `<prefix>-NNNN-<slug>.md`. `--prefix` overrides the environment variable `CARTABLE_ID_PREFIX`. With no prefix, ids stay `0001`, `0002`. `0042` and `a-0042` are different cards.
+
+```bash
+cartable open --prefix a --title "Rate limit login"
+CARTABLE_ID_PREFIX=b cartable open --title "Separate card"
+```
+
 ### list
 
 Print `id`, `status`, and title, separated by tabs. `--status` keeps one state.
@@ -79,6 +86,12 @@ cartable grant 0001 implement=true
 
 `grant` refuses `deploy` (to `true` or to a sha) while the Rollback section is empty once HTML comments are removed. `check` reports the same problem when the card was edited by hand.
 
+`cartable/approvers.md` is an optional Markdown list, one name per item (`- alice`, `- bob`). `init` does not create it. When the file is absent, the human receipt says `Who: human`. When the file is present, `--by <name>` is required and a name that is not on the list is refused. That name is written into `Who`.
+
+```bash
+cartable grant 0001 merge=8c41d07 --by alice
+```
+
 ### status
 
 Move a card to a state from the contract. `--as` is the role doing it.
@@ -106,6 +119,24 @@ cartable status 0001 done --as orchestrator
 
 The command exits non-zero and prints the reason.
 
+### claim
+
+Set `owner`, append an orchestrator receipt `claimed by <name>`, and move a `ready` card to `in_progress`. A `draft` or `done` card is refused. If `owner` is already someone else, the command exits non-zero. The same name again changes nothing. Any other state keeps its status. A card with no `owner` field still accepts a claim; the field is added.
+
+```bash
+cartable claim 0001 --owner alice
+```
+
+Claim, commit, and push to the default branch before starting a worker. If the push is rejected, fetch. If someone else owns the card, stop.
+
+### release
+
+Clear `owner`. Only the current owner can release. Status stays as it is. The command appends an orchestrator receipt `released by <name>`.
+
+```bash
+cartable release 0001 --owner alice
+```
+
 ### check
 
 Lint one card, or every card except `_template.md`. Exit status is non-zero when there is an error. Each error is `file:line: message`, suitable for CI.
@@ -121,7 +152,9 @@ Checks:
 - `permissions` and `status` exist, and `status` is a contract state;
 - receipt state keys and values are in the sets above;
 - a `done` card satisfies the `done` rules above;
-- `deploy` granted means the Rollback section is non-empty.
+- `deploy` granted means the Rollback section is non-empty;
+- two cards share an id (`0042` is not the same id as `a-0042`);
+- a human receipt whose `Did` line records a grant other than `= false` has `Who` set to a name in `cartable/approvers.md`, or to the historical value `human`.
 
 A `draft` card is not failed for an empty outcome, scope, or acceptance.
 

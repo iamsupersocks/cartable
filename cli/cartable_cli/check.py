@@ -7,10 +7,13 @@ from pathlib import Path
 
 from cartable_cli.cards import (
     STATES,
+    card_id_from_name,
     grant_value_ok,
     has_content,
     is_granted,
+    is_positive_grant,
     iter_receipts,
+    load_document,
     memory_ok,
     section_info,
     verifier_yes_after_last_worker,
@@ -45,7 +48,51 @@ def done_problems(text: str) -> list[str]:
     return problems
 
 
-def check_text(path: Path, text: str) -> list[Finding]:
+def duplicate_findings(paths: list[Path]) -> list[Finding]:
+    """Error when two card files carry the same id (filename or frontmatter)."""
+    claimed: dict[str, list[tuple[Path, int]]] = {}
+    for path in paths:
+        idents: dict[str, int] = {}
+        parsed = card_id_from_name(path.name)
+        if parsed:
+            idents[parsed] = 1
+        try:
+            doc = load_document(path)
+        except CartableError:
+            doc = None
+        if doc is not None:
+            front = doc.value("id", default=None)
+            scalar = doc.scalar("id")
+            if isinstance(front, str) and front.strip():
+                line = scalar.line + 1 if scalar is not None else 1
+                idents[front.strip()] = line
+        for ident, line in idents.items():
+            claimed.setdefault(ident, []).append((path, line))
+
+    findings: list[Finding] = []
+    for ident in sorted(claimed):
+        places = claimed[ident]
+        files = []
+        for path, _line in places:
+            if path not in files:
+                files.append(path)
+        if len(files) < 2:
+            continue
+        names = ", ".join(sorted(path.name for path in files))
+        reported: set[Path] = set()
+        for path, line in places:
+            if path in reported:
+                continue
+            reported.add(path)
+            findings.append(
+                Finding(path, line, f"duplicate card id {ident!r}: {names}")
+            )
+    return findings
+
+
+def check_text(
+    path: Path, text: str, approvers: set[str] | None = None
+) -> list[Finding]:
     try:
         doc = Document.parse(text)
     except CartableError as exc:
@@ -101,10 +148,29 @@ def check_text(path: Path, text: str) -> list[Finding]:
             findings.append(Finding(path, line + 1, f"{section.lower()} is empty"))
 
     receipts = iter_receipts(text)
+    allowed = approvers or set()
     for receipt in receipts:
         line = (receipt.state_line if receipt.state_line is not None else receipt.start) + 1
         for error in receipt.state_errors:
             findings.append(Finding(path, line, error))
+        if receipt.role != "human":
+            continue
+        # Only a Did line counts. Card 0001's historical "- Grants ..." line
+        # has no Did, and a grant of `= false` is not an approval.
+        if not any(is_positive_grant(did) for did in receipt.dids):
+            continue
+        who = receipt.who.strip()
+        if who == "human" or who in allowed:
+            continue
+        who_line = (receipt.who_line if receipt.who_line is not None else receipt.start) + 1
+        if not who:
+            message = "grant receipt does not name an approver in Who"
+        else:
+            message = (
+                f"grant receipt Who {who!r} is not an approver "
+                "and is not the historical value 'human'"
+            )
+        findings.append(Finding(path, who_line, message))
 
     deploy = doc.value("deploy", "permissions", None)
     if is_granted(deploy):
