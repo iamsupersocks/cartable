@@ -61,15 +61,15 @@ cartable/
 
 **Adds:** one shared view for humans: what is in progress, what is blocked, what waits for a decision, what was proved.
 
-**What we use:** [Vikunja](https://vikunja.io), self-hosted. The card description holds the contract; comments hold the receipts; columns hold the state. We used Planka before; the contract did not change when the board did.
+**What we use:** [Vikunja](https://vikunja.io), self-hosted. [GitHub Projects](https://docs.github.com/en/issues/planning-and-tracking-with-projects/learning-about-projects/about-projects) is also supported as an alternative. With either board, the card description holds the contract, comments hold the receipts, and columns (or a single-select Status field) hold the state. The contract does not change when the board does.
 
 **Rules:**
 
 - The board is where humans look. Agents write receipts there as comments; they don't use it as their work queue.
-- A permission is granted by a human on the board, in a form an agent can match exactly. Our convention is a fixed comment marker naming the grant and the commit it covers; Vikunja has no built-in notion of it.
+- A permission is granted by a human on the board, in a form an agent can match exactly. Our convention is a fixed comment marker naming the grant and the commit or item it covers; the board itself does not enforce this convention.
 - Agents access the board through a single bounded command or MCP server, never with raw credentials in the prompt.
 
-In practice: [docs/vikunja.md](vikunja.md).
+In practice: [Vikunja](vikunja.md) or [GitHub Projects](github-projects.md).
 
 **Move up when:** you want several agents working in parallel with dependencies between them (plan before work, work before verification), without driving each one by hand.
 
