@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -24,6 +25,11 @@ STATES = (
 GRANTS = ("implement", "push", "merge", "deploy", "publish")
 STATE_KEYS = ("implemented", "verified", "published", "deployed")
 STATE_VALUES = ("yes", "no", "failed", "unknown", "n/a")
+OPTIONAL_STATE_KEYS = ("merged",)
+DELIVERY_KEYS = ("merge", "deploy", "publish")
+DELIVERY_VALUES = ("required", "n/a")
+DELIVERY_STATE = {"merge": "merged", "deploy": "deployed", "publish": "published"}
+_STATE_TOKEN_KEYS = frozenset(STATE_KEYS) | frozenset(OPTIONAL_STATE_KEYS)
 
 # Section 2 of the contract: who may move a card into each state.
 WHO_MAY_SET = {
@@ -46,9 +52,26 @@ _RECEIPT_HEAD = re.compile(
     r"(\d{4}-\d{2}-\d{2})\s*$"
 )
 _H2 = re.compile(r"^##\s+")
+_SAFE_PUBLIC_ID = re.compile(r"(?:[0-9]+|[a-z][a-z0-9]{0,7}-[0-9]+)\Z")
+_UNIQUE_SECTIONS = ("Scope", "Acceptance", "Receipts")
 _WHO_LINE = re.compile(r"^-\s+Who:\s*(.*?)\s*$")
 _SESSION_LINE = re.compile(r"^-\s+Session:\s*(.*?)\s*$")
 _DID_LINE = re.compile(r"^-\s+Did:\s*(.*?)\s*$")
+_BASE_LINE = re.compile(r"^-\s+Base:\s*(.*?)\s*$")
+_RESULT_LINE = re.compile(r"^-\s+Result:\s*(.*?)\s*$")
+_RESULT_INLINE = re.compile(r"^(?:(?P<base>.*?)\s+)?Result:\s*(?P<result>.*)$")
+_CONTRACT_LINE = re.compile(r"^-\s+Contract:\s*(.*?)\s*$")
+_TOKEN_COMMIT = re.compile(r"(?<![A-Za-z0-9])commit:([^\s]+)")
+_TOKEN_ARTIFACT = re.compile(r"(?<![A-Za-z0-9])artifact:([^\s]+)")
+_VALID_COMMIT = re.compile(r"[0-9a-fA-F]{7,64}\Z")
+_VALID_ARTIFACT = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
+_LEGACY_COMMIT = re.compile(
+    r"(?<![A-Za-z0-9])commit[ \t]+([0-9a-fA-F]{7,64})(?![A-Za-z0-9])"
+)
+_PIN_RE = re.compile(r"[0-9a-f]{64}\Z")
+_GRANT_ANY = re.compile(
+    r"^Grants `([a-z]+)`(?: for commit [0-9a-fA-F]{7,64}| = (?:true|false))\.?$"
+)
 _LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
 _GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
 _GRANT_TRUE = re.compile(r"^Grants `([a-z]+)` = true\.?$")
@@ -84,6 +107,10 @@ class Receipt:
     session_line: int | None = None
     dids: list[str] = field(default_factory=list)
     legacy_grants: list[str] = field(default_factory=list)
+    base: str = ""
+    result: str = ""
+    contract: str | None = None
+    binding_errors: list[tuple[int, str]] = field(default_factory=list)
 
 
 def today() -> str:
@@ -354,27 +381,58 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
     return heading, "\n".join(doc.lines[heading + 1 : end])
 
 
-def iter_receipts(text: str) -> list[Receipt]:
-    """Receipts inside ``## Receipts`` outside HTML comments.
-
-    Restricting to ``## Receipts`` prevents receipt-like headings inside
-    Outcome, Scope, Context, or Rollback from forging verifier or human
-    receipts.
-    """
+def _visible_lines(text: str) -> list[str]:
     lines = blank_comments(text).split("\n")
     if text.endswith("\n") and lines:
         lines = lines[:-1]
+    return lines
+
+
+def _heading_name(line: str) -> str | None:
+    if _H2.match(line) is None:
+        return None
+    return line[2:].strip()
+
+
+def duplicate_section_problems(text: str) -> list[tuple[int, str]]:
+    """Second visible Scope, Acceptance, or Receipts heading.
+
+    HTML comments are blanked first, so a heading that exists only inside a
+    comment is not a second section.
+    """
+    found: dict[str, list[int]] = {name: [] for name in _UNIQUE_SECTIONS}
+    for index, line in enumerate(_visible_lines(text)):
+        name = _heading_name(line)
+        if name in found:
+            found[name].append(index)
+    problems: list[tuple[int, str]] = []
+    for name in _UNIQUE_SECTIONS:
+        indexes = found[name]
+        if len(indexes) > 1:
+            problems.append((indexes[1] + 1, f"more than one visible {name} section"))
+    return problems
+
+
+def iter_receipts(text: str) -> list[Receipt]:
+    """Receipts inside the first ``## Receipts`` section, outside HTML comments.
+
+    A later ``## Receipts`` heading is not merged into this list. The evidence
+    decision rejects that second visible section. Receipt-like headings inside
+    Outcome, Scope, Context, or Rollback do not forge verifier or human receipts.
+    """
+    lines = _visible_lines(text)
 
     section_start: int | None = None
     section_end = len(lines)
     for index, line in enumerate(lines):
-        if _H2.match(line):
-            heading_name = line[2:].strip()
-            if section_start is not None:
-                section_end = index
-                break
-            if heading_name == "Receipts":
-                section_start = index + 1
+        heading_name = _heading_name(line)
+        if heading_name is None:
+            continue
+        if section_start is not None:
+            section_end = index
+            break
+        if heading_name == "Receipts":
+            section_start = index + 1
 
     if section_start is None:
         return []
@@ -391,6 +449,7 @@ def iter_receipts(text: str) -> list[Receipt]:
         who, who_line, session, session_line, dids, legacy_grants = _parse_who_did(
             lines, start + 1, end
         )
+        base, result, contract, binding_errors = _parse_binding(lines, start + 1, end)
         receipts.append(
             Receipt(
                 role=role,
@@ -406,6 +465,10 @@ def iter_receipts(text: str) -> list[Receipt]:
                 session_line=session_line,
                 dids=dids,
                 legacy_grants=legacy_grants,
+                base=base,
+                result=result,
+                contract=contract,
+                binding_errors=binding_errors,
             )
         )
     return receipts
@@ -466,7 +529,7 @@ def _parse_state_lines(
                 errors.append(f"invalid receipt state token {token!r}")
                 continue
             key, value = token.split("=", 1)
-            if key not in STATE_KEYS:
+            if key not in _STATE_TOKEN_KEYS:
                 errors.append(
                     f"unknown receipt state key {key!r}; "
                     "expected implemented, verified, published, deployed"
@@ -485,41 +548,280 @@ def _parse_state_lines(
     return state, state_line, errors
 
 
-def verifier_yes_after_last_worker(receipts: list[Receipt]) -> bool:
-    """Fail closed: a missing ``verified`` key is not ``yes``.
+@dataclass(frozen=True)
+class Candidate:
+    kind: str
+    ident: str
 
-    The accepting verifier receipt must come after the last worker receipt.
-    With no worker receipt, any later verifier receipt with ``verified=yes`` counts.
-    """
-    last_worker = -1
-    for index, receipt in enumerate(receipts):
-        if receipt.role == "worker":
-            last_worker = index
-    for index, receipt in enumerate(receipts):
-        if index <= last_worker:
+
+@dataclass(frozen=True)
+class VerifierVerdict:
+    value: str | None
+    receipt: Receipt | None
+    index: int | None
+
+
+@dataclass
+class EvidenceDecision:
+    accepted: bool
+    problems: list[str]
+    schema_problems: list[str]
+    guidance: dict[str, object]
+    qa_accepted: bool = False
+
+
+def _parse_binding(
+    lines: list[str], start: int, end: int
+) -> tuple[str, str, str | None, list[tuple[int, str]]]:
+    base = ""
+    result = ""
+    contract: str | None = None
+    seen_base = False
+    seen_result = False
+    seen_contract = False
+    errors: list[tuple[int, str]] = []
+    for index in range(start, end):
+        base_match = _BASE_LINE.match(lines[index])
+        if base_match:
+            raw = base_match.group(1).strip()
+            inline = _RESULT_INLINE.match(raw)
+            if seen_base:
+                errors.append((index, "duplicate Base binding in receipt"))
+                if inline and seen_result:
+                    errors.append((index, "duplicate Result binding in receipt"))
+                continue
+            seen_base = True
+            if inline:
+                base = (inline.group("base") or "").strip()
+                if seen_result:
+                    errors.append((index, "duplicate Result binding in receipt"))
+                else:
+                    seen_result = True
+                    result = (inline.group("result") or "").strip()
+            else:
+                base = raw
             continue
-        if receipt.role == "verifier" and receipt.state.get("verified") == "yes":
+        result_match = _RESULT_LINE.match(lines[index])
+        if result_match:
+            if seen_result:
+                errors.append((index, "duplicate Result binding in receipt"))
+                continue
+            seen_result = True
+            result = result_match.group(1).strip()
+            continue
+        contract_match = _CONTRACT_LINE.match(lines[index])
+        if contract_match:
+            if seen_contract:
+                errors.append((index, "duplicate Contract binding in receipt"))
+                continue
+            seen_contract = True
+            contract = contract_match.group(1).strip()
+    return base, result, contract, errors
+
+
+def inspect_candidate(text: str) -> tuple[Candidate | None, str | None]:
+    """Return one explicit candidate, or an error when the token is not exact.
+
+    ``commit:aaaaaaaZ`` is malformed and is not read as ``aaaaaaa``. Two
+    different machine tokens in one field are ambiguous. A well-formed
+    machine token wins over the legacy ``commit <sha>`` form.
+    """
+    if not text:
+        return None, None
+    malformed = False
+    machines: list[tuple[int, Candidate]] = []
+    distinct: set[tuple[str, str]] = set()
+    for match in _TOKEN_COMMIT.finditer(text):
+        token = match.group(1)
+        if _VALID_COMMIT.fullmatch(token) is None:
+            malformed = True
+            continue
+        candidate = Candidate("commit", token.lower())
+        machines.append((match.start(), candidate))
+        distinct.add((candidate.kind, candidate.ident))
+    for match in _TOKEN_ARTIFACT.finditer(text):
+        token = match.group(1)
+        if _VALID_ARTIFACT.fullmatch(token) is None:
+            malformed = True
+            continue
+        candidate = Candidate("artifact", token)
+        machines.append((match.start(), candidate))
+        distinct.add((candidate.kind, candidate.ident))
+    if malformed:
+        return None, "malformed candidate token"
+    if not machines:
+        found: Candidate | None = None
+        for match in _LEGACY_COMMIT.finditer(text):
+            found = Candidate("commit", match.group(1).lower())
+        return found, None
+    if len(distinct) > 1:
+        return None, "ambiguous candidate token"
+    machines.sort(key=lambda item: item[0])
+    return machines[-1][1], None
+
+
+def parse_candidate(text: str) -> Candidate | None:
+    """Explicit candidate in one Base or Result field.
+
+    A machine form (``commit:<sha>`` or ``artifact:<id>``) wins over the
+    legacy ``commit <sha>`` form. Did, Checks, and Outcome are not read.
+    A malformed or ambiguous token yields None rather than a shorter sha.
+    """
+    candidate, _issue = inspect_candidate(text)
+    return candidate
+
+
+def _output_candidate(receipt: Receipt, *, strict: bool) -> Candidate | None:
+    """Delivery output. Strict mode never substitutes Base for an empty Result."""
+    candidate, issue = inspect_candidate(receipt.result)
+    if issue is not None or candidate is not None or strict:
+        return candidate
+    return parse_candidate(receipt.base)
+
+
+def records_grant(receipt: Receipt) -> bool:
+    if receipt.legacy_grants:
+        return True
+    for did in receipt.dids:
+        if _GRANT_ANY.fullmatch(did.strip()):
             return True
     return False
+
+
+def last_worker_index(receipts: list[Receipt]) -> int:
+    found = -1
+    for index, receipt in enumerate(receipts):
+        if receipt.role == "worker":
+            found = index
+    return found
+
+
+def latest_verifier_verdict(
+    receipts: list[Receipt], start_index: int, *, stop_at_worker: bool
+) -> VerifierVerdict:
+    """Last ``verified=yes`` or ``verified=failed`` after ``start_index``.
+
+    A missing ``verified`` key is neither yes nor failed. When
+    ``stop_at_worker`` is set, the next worker receipt ends the window.
+    """
+    value: str | None = None
+    chosen: Receipt | None = None
+    chosen_index: int | None = None
+    for offset, receipt in enumerate(receipts[start_index + 1 :], start=start_index + 1):
+        if stop_at_worker and receipt.role == "worker":
+            break
+        if receipt.role != "verifier":
+            continue
+        verdict = receipt.state.get("verified")
+        if verdict not in {"yes", "failed"}:
+            continue
+        value = verdict
+        chosen = receipt
+        chosen_index = offset
+    return VerifierVerdict(value=value, receipt=chosen, index=chosen_index)
+
+
+def worker_window_verdict(receipts: list[Receipt], worker_index: int) -> str | None:
+    """Last verifier verdict in one worker window. The last yes or failed wins."""
+    return latest_verifier_verdict(
+        receipts, worker_index, stop_at_worker=True
+    ).value
+
+
+def _canonical_section(body: str) -> str:
+    normalised = body.replace("\r\n", "\n").replace("\r", "\n")
+    blanked = blank_comments(normalised)
+    lines = [line.rstrip(" \t") for line in blanked.split("\n")]
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines)
+
+
+def contract_digest(doc: Document) -> str:
+    """SHA-256 of canonical Scope, a separator, and canonical Acceptance."""
+    scope = section_info(doc, "Scope")
+    acceptance = section_info(doc, "Acceptance")
+    if scope is None or acceptance is None:
+        raise CartableError("contract pin requires Scope and Acceptance sections")
+    payload = _canonical_section(scope[1]) + "\n---\n" + _canonical_section(acceptance[1])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def try_contract_digest(doc: Document) -> str | None:
+    try:
+        return contract_digest(doc)
+    except CartableError:
+        return None
+
+
+def classify_pin(raw: str | None, digest: str | None) -> str:
+    if raw is None:
+        return "absent"
+    if _PIN_RE.fullmatch(raw) is None:
+        return "malformed"
+    if digest is None or raw != digest:
+        return "mismatch"
+    return "match"
+
+
+def evidence_mode(doc: Document) -> tuple[str, list[str]]:
+    """Absent ``evidence`` is legacy. Only ``strict`` is the other valid mode."""
+    item = doc.scalar("evidence")
+    if item is None:
+        return "legacy", []
+    if (not item.is_map) and isinstance(item.value, str) and item.value == "strict":
+        return "strict", []
+    return "invalid", ["evidence must be absent or strict"]
+
+
+def delivery_requirements(doc: Document) -> tuple[list[str], list[str], bool]:
+    """Return required keys, schema problems, and whether the map is absent."""
+    item = doc.scalar("delivery")
+    if item is None:
+        return [], [], True
+    if not item.is_map:
+        return [], ["delivery must be a map"], False
+    required: list[str] = []
+    problems: list[str] = []
+    known = set(DELIVERY_KEYS)
+    for child in doc.scalars:
+        if child.parent != "delivery":
+            continue
+        if child.key not in known:
+            problems.append(
+                f"unknown delivery key {child.key!r}; expected merge, deploy, publish"
+            )
+            continue
+        if child.is_map or child.value not in DELIVERY_VALUES:
+            shown = child.value if not child.is_map else "map"
+            problems.append(
+                f"delivery.{child.key} must be required or n/a (found {shown!r})"
+            )
+            continue
+        if child.value == "required":
+            required.append(child.key)
+    return required, problems, False
+
+
+def verifier_yes_after_last_worker(receipts: list[Receipt]) -> bool:
+    """True when the decisive verifier after the last worker has ``verified=yes``.
+
+    The latest ``yes`` or ``failed`` wins. A missing ``verified`` key is not ``yes``.
+    """
+    verdict = latest_verifier_verdict(
+        receipts, last_worker_index(receipts), stop_at_worker=False
+    )
+    return verdict.value == "yes"
 
 
 def verifier_session_problems(
     receipts: list[Receipt], *, require_session: bool = False
 ) -> list[str]:
     """Refuse self-verified cards when worker and verifier share a session id."""
-    last_worker_idx = -1
-    last_worker: Receipt | None = None
-    for index, receipt in enumerate(receipts):
-        if receipt.role == "worker":
-            last_worker_idx = index
-            last_worker = receipt
-
-    accepting_verifier: Receipt | None = None
-    for index, receipt in enumerate(receipts):
-        if index <= last_worker_idx:
-            continue
-        if receipt.role == "verifier" and receipt.state.get("verified") == "yes":
-            accepting_verifier = receipt
+    last_index = last_worker_index(receipts)
+    last_worker = receipts[last_index] if last_index >= 0 else None
+    verdict = latest_verifier_verdict(receipts, last_index, stop_at_worker=False)
+    accepting_verifier = verdict.receipt if verdict.value == "yes" else None
 
     if accepting_verifier is None:
         return []
@@ -549,6 +851,595 @@ def verifier_session_problems(
     return problems
 
 
+def parse_delivery_arg(spec: str) -> dict[str, str]:
+    """Parse ``merge=required,deploy=n/a`` into a one-level delivery map."""
+    found: dict[str, str] = {}
+    if spec.strip() == "":
+        raise CartableError("delivery is empty")
+    seen: set[str] = set()
+    for part in spec.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise CartableError(f"invalid delivery item {item!r}; expected key=value")
+        key, value = (piece.strip() for piece in item.split("=", 1))
+        if key not in DELIVERY_KEYS:
+            raise CartableError(
+                f"unknown delivery key {key!r}; expected merge, deploy, publish"
+            )
+        if key in seen:
+            raise CartableError(f"duplicate delivery key {key!r}")
+        if value not in DELIVERY_VALUES:
+            raise CartableError(
+                f"invalid delivery value {value!r}; expected required or n/a"
+            )
+        seen.add(key)
+        found[key] = value
+    if not found:
+        raise CartableError("delivery is empty")
+    return found
+
+
+def _pin_message(role: str, status: str) -> str:
+    if status == "malformed":
+        return f"{role} contract pin is not 64 lowercase hex"
+    return f"{role} contract pin does not match current Scope and Acceptance"
+
+
+def _candidate_label(candidate: Candidate | None) -> str | None:
+    if candidate is None:
+        return None
+    return candidate.ident
+
+
+def _evidence_fact(receipt: Receipt, candidate: Candidate | None) -> dict[str, object]:
+    verified = receipt.state.get("verified")
+    return {
+        "role": receipt.role,
+        "date": receipt.date,
+        "candidate": _candidate_label(candidate),
+        "verified": verified,
+    }
+
+
+def _matching_delivery_receipts(
+    receipts: list[Receipt],
+    delivery_key: str,
+    worker_candidate: Candidate | None,
+    verifier_index: int | None,
+    *,
+    strict: bool,
+) -> list[Receipt]:
+    """Every non-grant receipt that proves one required delivery step."""
+    state_key = DELIVERY_STATE[delivery_key]
+    found: list[Receipt] = []
+    for index, receipt in enumerate(receipts):
+        if verifier_index is None or index < verifier_index:
+            continue
+        if records_grant(receipt):
+            continue
+        if receipt.state.get(state_key) != "yes":
+            continue
+        if worker_candidate is None:
+            continue
+        if _output_candidate(receipt, strict=strict) != worker_candidate:
+            continue
+        found.append(receipt)
+    return found
+
+
+def _card_status(doc: Document) -> str:
+    raw = doc.value("status", default="")
+    if not isinstance(raw, str):
+        return ""
+    return raw.strip()
+
+
+def _shown_status(status: str) -> str:
+    if status in STATES:
+        return status
+    return ""
+
+
+def _card_public_id(doc: Document) -> str:
+    raw = doc.value("id", default="")
+    if isinstance(raw, str):
+        return raw.strip()
+    return ""
+
+
+def _safe_public_id(value: str) -> bool:
+    return _SAFE_PUBLIC_ID.fullmatch(value) is not None
+
+
+def _shown_card_id(doc: Document) -> str:
+    raw = _card_public_id(doc)
+    if raw == "" or _safe_public_id(raw):
+        return raw
+    path = doc.path
+    if isinstance(path, Path):
+        parsed = card_id_from_name(path.name)
+        if parsed is not None and _safe_public_id(parsed):
+            return parsed
+    return ""
+
+
+def decide_evidence(
+    doc: Document, receipts: list[Receipt], *, strict_session: bool
+) -> EvidenceDecision:
+    """Shared QA decision for done, check, status, stats, next, and explain.
+
+    Absent ``evidence`` is legacy. ``evidence: strict`` is strict. An empty,
+    malformed, or other value is a schema error. Legacy cards do not block on
+    a missing pin or a one-sided candidate. A present pin that does not match,
+    two explicit candidates that differ, or a malformed candidate token blocks
+    in both modes. A second visible Scope, Acceptance, or Receipts section, or a
+    second Base, Result, or Contract binding in one receipt, also blocks in both
+    modes. HTML comments are not counted. The worker candidate is Result only.
+    The verifier candidate is Base only. Strict delivery does not substitute
+    Base for Result.
+    ``qa_accepted`` is chronology plus those bindings. It does not include
+    delivery, memory, or session independence. ``accepted`` is closure.
+    """
+    mode, mode_problems = evidence_mode(doc)
+    required, delivery_schema, delivery_absent = delivery_requirements(doc)
+    schema = [*mode_problems, *delivery_schema]
+
+    last_index = last_worker_index(receipts)
+    last_worker = receipts[last_index] if last_index >= 0 else None
+    verdict = latest_verifier_verdict(receipts, last_index, stop_at_worker=False)
+    digest = try_contract_digest(doc)
+
+    worker_candidate, worker_issue = (
+        inspect_candidate(last_worker.result) if last_worker is not None else (None, None)
+    )
+    verifier_candidate, verifier_issue = (
+        inspect_candidate(verdict.receipt.base) if verdict.receipt is not None else (None, None)
+    )
+    worker_pin = classify_pin(None if last_worker is None else last_worker.contract, digest)
+    verifier_pin = classify_pin(
+        None if verdict.receipt is None else verdict.receipt.contract, digest
+    )
+
+    problems: list[str] = []
+    problems.extend(schema)
+    if worker_issue is not None:
+        problems.append("worker result has a malformed or ambiguous candidate token")
+    if verifier_issue is not None:
+        problems.append("verifier base has a malformed or ambiguous candidate token")
+
+    state_errors = [error for receipt in receipts for error in receipt.state_errors]
+    comment_problems = [message for _line, message in comment_integrity_problems(doc.text())]
+    record_problems = [*state_errors, *comment_problems]
+    problems.extend(record_problems)
+
+    structure_notes: list[str] = []
+    seen_notes: set[str] = set()
+    for section_problem in duplicate_section_problems(doc.text()):
+        section_message = section_problem[1]
+        if section_message not in seen_notes:
+            seen_notes.add(section_message)
+            structure_notes.append(section_message)
+    for receipt in receipts:
+        for binding_problem in receipt.binding_errors:
+            binding_message = binding_problem[1]
+            if binding_message not in seen_notes:
+                seen_notes.add(binding_message)
+                structure_notes.append(binding_message)
+    structure_blocked = bool(structure_notes)
+    problems.extend(structure_notes)
+
+    qa_rejected = verdict.value == "failed"
+    if qa_rejected:
+        problems.append(
+            "verifier receipt has verified=failed after the last worker receipt"
+        )
+
+    pin_stale = False
+    stale_notes: list[str] = []
+    if worker_pin in {"malformed", "mismatch"}:
+        pin_stale = True
+        note = _pin_message("worker", worker_pin)
+        problems.append(note)
+        stale_notes.append(note)
+    if verifier_pin in {"malformed", "mismatch"}:
+        pin_stale = True
+        note = _pin_message("verifier", verifier_pin)
+        problems.append(note)
+        stale_notes.append(note)
+
+    mismatch = (
+        worker_issue is None
+        and verifier_issue is None
+        and worker_candidate is not None
+        and verifier_candidate is not None
+        and worker_candidate != verifier_candidate
+    )
+    if mismatch:
+        note = "worker result candidate does not match verifier base candidate"
+        problems.append(note)
+        stale_notes.append(note)
+    if worker_issue is not None:
+        stale_notes.append("worker result candidate token is malformed or ambiguous")
+    if verifier_issue is not None:
+        stale_notes.append("verifier base candidate token is malformed or ambiguous")
+    if structure_blocked:
+        stale_notes.extend(structure_notes)
+
+    worker_candidate_hole = (
+        mode == "strict" and worker_candidate is None and worker_issue is None
+    )
+    worker_pin_hole = mode == "strict" and worker_pin == "absent"
+    verifier_candidate_hole = (
+        mode == "strict" and verifier_candidate is None and verifier_issue is None
+    )
+    verifier_pin_hole = mode == "strict" and verifier_pin == "absent"
+    candidate_missing = worker_candidate_hole or verifier_candidate_hole
+    contract_missing = worker_pin_hole or verifier_pin_hole
+    if candidate_missing:
+        problems.append(
+            "strict evidence requires an explicit candidate on the worker result "
+            "and the verifier base"
+        )
+    if contract_missing:
+        problems.append(
+            "strict evidence requires a contract pin on the worker and verifier receipts"
+        )
+
+    qa_missing = verdict.value not in {"yes", "failed"}
+    if qa_missing:
+        problems.append(
+            "no verifier receipt with verified=yes after the last worker receipt"
+        )
+
+    session_problems: list[str] = []
+    if verdict.value == "yes":
+        session_problems = verifier_session_problems(
+            receipts, require_session=strict_session
+        )
+        problems.extend(session_problems)
+
+    qa_state_blocked = bool(
+        (last_worker is not None and last_worker.state_errors)
+        or (verdict.receipt is not None and verdict.receipt.state_errors)
+    )
+    bindings_ok = (
+        not schema
+        and not pin_stale
+        and not mismatch
+        and not candidate_missing
+        and not contract_missing
+        and worker_issue is None
+        and verifier_issue is None
+        and not qa_state_blocked
+        and not comment_problems
+        and not structure_blocked
+        and verdict.value == "yes"
+    )
+    delivery_gaps: list[str] = []
+    delivery_missing: list[str] = []
+    matched: list[Receipt] = []
+    if bindings_ok:
+        for delivery_key in required:
+            matches = _matching_delivery_receipts(
+                receipts,
+                delivery_key,
+                worker_candidate,
+                verdict.index,
+                strict=mode == "strict",
+            )
+            if not matches:
+                delivery_missing.append(delivery_key)
+                delivery_gaps.append(
+                    f"delivery {delivery_key}=required is not evidenced "
+                    "for the accepted candidate"
+                )
+            else:
+                matched.extend(matches)
+        problems.extend(delivery_gaps)
+
+    qa_accepted = bindings_ok
+    accepted = (
+        qa_accepted
+        and not session_problems
+        and not delivery_gaps
+        and not record_problems
+    )
+
+    limitations: list[str] = []
+    if mode == "legacy":
+        limitations.append("legacy_chronology")
+        if not (worker_pin == "match" and verifier_pin == "match"):
+            limitations.append("contract_unbound")
+        candidates_bound = (
+            worker_issue is None
+            and verifier_issue is None
+            and worker_candidate is not None
+            and verifier_candidate is not None
+            and worker_candidate == verifier_candidate
+        )
+        if not candidates_bound:
+            limitations.append("candidate_unbound")
+        if delivery_absent:
+            limitations.append("delivery_unbound")
+
+    evidence: list[dict[str, object]] = []
+    included_starts: set[int] = set()
+    if last_worker is not None:
+        evidence.append(_evidence_fact(last_worker, None if worker_issue else worker_candidate))
+        included_starts.add(last_worker.start)
+    if verdict.receipt is not None:
+        evidence.append(
+            _evidence_fact(verdict.receipt, None if verifier_issue else verifier_candidate)
+        )
+        included_starts.add(verdict.receipt.start)
+    if bindings_ok:
+        seen_delivery: set[int] = set()
+        ordered = sorted(matched, key=lambda receipt: receipt.start)
+        for receipt in ordered:
+            if receipt.start in seen_delivery or receipt.start in included_starts:
+                seen_delivery.add(receipt.start)
+                continue
+            seen_delivery.add(receipt.start)
+            included_starts.add(receipt.start)
+            evidence.append(
+                _evidence_fact(receipt, _output_candidate(receipt, strict=mode == "strict"))
+            )
+
+    status = _card_status(doc)
+    card_id = _shown_card_id(doc)
+    latest_verifier = None
+    for receipt in receipts[last_index + 1 :]:
+        if receipt.role == "verifier":
+            latest_verifier = receipt
+    observed_verified = None
+    if latest_verifier is not None:
+        observed_verified = latest_verifier.state.get("verified")
+    reason, owner_role, next_step = _guidance_reason(
+        status=status,
+        card_id=card_id,
+        qa_rejected=qa_rejected,
+        record_blocked=bool(record_problems),
+        comment_blocked=bool(comment_problems),
+        state_blocked=bool(state_errors),
+        schema_blocked=bool(schema),
+        schema_note=_schema_note(mode_problems, delivery_schema),
+        evidence_stale=bool(
+            pin_stale or mismatch or worker_issue or verifier_issue or structure_blocked
+        ),
+        stale_notes=stale_notes,
+        structure_blocked=structure_blocked,
+        worker_issue=worker_issue is not None,
+        verifier_issue=verifier_issue is not None,
+        candidate_missing=candidate_missing,
+        contract_missing=contract_missing,
+        worker_candidate_hole=worker_candidate_hole,
+        worker_pin_hole=worker_pin_hole,
+        verifier_candidate_hole=verifier_candidate_hole,
+        verifier_pin_hole=verifier_pin_hole,
+        qa_missing=qa_missing,
+        verifier_present=latest_verifier is not None,
+        observed_verified=observed_verified,
+        session_blocked=bool(session_problems),
+        delivery_blocked=bool(delivery_gaps),
+        delivery_missing=delivery_missing,
+        accepted_candidate=_candidate_ref(worker_candidate),
+        memory_blocked=not memory_ok(doc.value("memory", default="")),
+    )
+    guidance: dict[str, object] = {
+        "id": card_id,
+        "status": _shown_status(status),
+        "reason": reason,
+        "owner_role": owner_role,
+        "next": next_step,
+        "limitations": sorted(limitations),
+        "evidence": evidence,
+    }
+    return EvidenceDecision(
+        accepted=accepted,
+        problems=problems,
+        schema_problems=schema,
+        guidance=guidance,
+        qa_accepted=qa_accepted,
+    )
+
+
+def _schema_note(mode_problems: list[str], delivery_schema: list[str]) -> str:
+    notes: list[str] = []
+    if mode_problems:
+        notes.append("evidence must be absent or strict; empty or other values are invalid")
+    if delivery_schema:
+        notes.append(
+            "each delivery key must be merge, deploy, or publish and the value must be required or n/a"
+        )
+    return "; ".join(notes)
+
+
+def _candidate_ref(candidate: Candidate | None) -> str | None:
+    if candidate is None:
+        return None
+    return f"{candidate.kind}:{candidate.ident}"
+
+
+def _role_label(role: str) -> str:
+    if not role:
+        return "Orchestrator"
+    return role[0].upper() + role[1:]
+
+
+def _guidance_reason(
+    *,
+    status: str,
+    card_id: str,
+    qa_rejected: bool,
+    record_blocked: bool,
+    comment_blocked: bool,
+    state_blocked: bool,
+    schema_blocked: bool,
+    schema_note: str,
+    evidence_stale: bool,
+    stale_notes: list[str],
+    structure_blocked: bool,
+    worker_issue: bool,
+    verifier_issue: bool,
+    candidate_missing: bool,
+    contract_missing: bool,
+    worker_candidate_hole: bool,
+    worker_pin_hole: bool,
+    verifier_candidate_hole: bool,
+    verifier_pin_hole: bool,
+    qa_missing: bool,
+    verifier_present: bool,
+    observed_verified: str | None,
+    session_blocked: bool,
+    delivery_blocked: bool,
+    delivery_missing: list[str],
+    accepted_candidate: str | None,
+    memory_blocked: bool,
+) -> tuple[str, str, str]:
+    early = {
+        "draft": ("draft", "human", "Human: finish the contract. Do not dispatch a worker."),
+        "blocked": ("blocked", "human", "Human: unblock the card. Do not dispatch a worker."),
+        "human_review": (
+            "human_review",
+            "human",
+            "Human: decide on the card. Do not dispatch a worker.",
+        ),
+        "ready": (
+            "ready",
+            "orchestrator",
+            "Orchestrator: plan or claim the card. Do not dispatch a worker.",
+        ),
+    }
+    if status not in STATES:
+        return (
+            "evidence_stale",
+            "orchestrator",
+            "Orchestrator: status is missing or not a contract state. Do not close the card.",
+        )
+    if status in early:
+        return early[status]
+    if record_blocked:
+        if comment_blocked and state_blocked:
+            record_note = (
+                "a receipt State line is malformed or ambiguous and an HTML comment hides evidence"
+            )
+        elif comment_blocked:
+            record_note = "an HTML comment hides a receipt or is unterminated"
+        else:
+            record_note = "a receipt State line is malformed or ambiguous"
+        return (
+            "evidence_stale",
+            "orchestrator",
+            f"Orchestrator: {record_note}. Fix the card record. Do not close.",
+        )
+    if qa_rejected:
+        return (
+            "qa_rejected",
+            "worker",
+            "Worker: verified=failed is a rejection, not a missing check and not unknown. "
+            "Add a new worker receipt, then a new verifier.",
+        )
+    if schema_blocked:
+        return (
+            "evidence_stale",
+            "orchestrator",
+            "Orchestrator: "
+            + (schema_note or "evidence or delivery is invalid")
+            + ". Do not re-run QA.",
+        )
+    if evidence_stale:
+        pin_or_mismatch = any(
+            ("pin" in note or "does not match" in note) for note in stale_notes
+        )
+        detail = " ".join(stale_notes) if stale_notes else "the pin or candidate is stale"
+        if structure_blocked and not pin_or_mismatch and not worker_issue and not verifier_issue:
+            return (
+                "evidence_stale",
+                "orchestrator",
+                f"Orchestrator: {detail}. Fix the card record. Do not close.",
+            )
+        if worker_issue and not verifier_issue and not pin_or_mismatch:
+            owner_role = "worker"
+        else:
+            owner_role = "verifier"
+        return (
+            "evidence_stale",
+            owner_role,
+            f"{_role_label(owner_role)}: {detail}. Re-verify that binding. Do not dispatch a worker.",
+        )
+    if candidate_missing or contract_missing:
+        if worker_candidate_hole or worker_pin_hole:
+            owner_role = "worker"
+            reason = "candidate_missing" if worker_candidate_hole else "contract_missing"
+        else:
+            owner_role = "verifier"
+            reason = "candidate_missing" if candidate_missing else "contract_missing"
+        missing_bits: list[str] = []
+        if worker_candidate_hole:
+            missing_bits.append("worker Result candidate")
+        if verifier_candidate_hole:
+            missing_bits.append("verifier Base candidate")
+        if worker_pin_hole:
+            missing_bits.append("worker --pin-contract")
+        if verifier_pin_hole:
+            missing_bits.append("verifier --pin-contract")
+        missing_text = ", ".join(missing_bits) if missing_bits else "the strict binding"
+        return (
+            reason,
+            owner_role,
+            f"{_role_label(owner_role)}: strict mode is missing {missing_text}. "
+            "Record it. Do not substitute Base for Result.",
+        )
+    if qa_missing:
+        if not verifier_present:
+            next_step = (
+                "Verifier: no verifier receipt after the last worker. "
+                "Missing is not a failure. Record verified=yes or verified=failed."
+            )
+        elif observed_verified in {None, "", "unknown"}:
+            next_step = (
+                "Verifier: verified is unknown. Unknown is not a failure and not a pass. "
+                "Record verified=yes or verified=failed."
+            )
+        else:
+            next_step = (
+                f"Verifier: verified={observed_verified} is not a pass and not a failure. "
+                "Record verified=yes or verified=failed."
+            )
+        return ("qa_missing", "verifier", next_step)
+    if session_blocked:
+        return (
+            "session_not_independent",
+            "verifier",
+            "Verifier: the verifier session is missing or shared with the worker. "
+            "Record a verifier receipt in a separate session. Do not dispatch a worker.",
+        )
+    if delivery_blocked:
+        missing_text = ", ".join(delivery_missing) if delivery_missing else "delivery"
+        candidate_text = accepted_candidate or "the accepted candidate"
+        return (
+            "delivery_pending",
+            "orchestrator",
+            f"Orchestrator: record the missing delivery ({missing_text}) for {candidate_text}. "
+            "Do not re-run QA.",
+        )
+    if memory_blocked:
+        return (
+            "memory_missing",
+            "orchestrator",
+            "Orchestrator: set memory to written: <link> or not needed: <reason>. Do not re-run QA.",
+        )
+    if status == "done":
+        return ("done", "orchestrator", "No action.")
+    return (
+        "eligible",
+        "orchestrator",
+        f"Orchestrator: cartable status {card_id} done --as orchestrator",
+    )
+
+
 def parse_state_arg(spec: str | None) -> dict[str, str]:
     """Parse ``--state``. Omitted keys default to ``unknown`` (fail closed)."""
     state = {key: "unknown" for key in STATE_KEYS}
@@ -562,7 +1453,7 @@ def parse_state_arg(spec: str | None) -> dict[str, str]:
         if "=" not in part:
             raise CartableError(f"invalid state item {part!r}; expected key=value")
         key, value = (piece.strip() for piece in part.split("=", 1))
-        if key not in STATE_KEYS:
+        if key not in _STATE_TOKEN_KEYS:
             raise CartableError(
                 f"unknown state key {key!r}; "
                 "expected implemented, verified, published, deployed"
@@ -580,7 +1471,11 @@ def parse_state_arg(spec: str | None) -> dict[str, str]:
 
 
 def render_state(state: dict[str, str]) -> str:
-    return " ".join(f"{key}={state[key]}" for key in STATE_KEYS)
+    parts = [f"{key}={state[key]}" for key in STATE_KEYS]
+    for key in OPTIONAL_STATE_KEYS:
+        if key in state:
+            parts.append(f"{key}={state[key]}")
+    return " ".join(parts)
 
 
 def render_receipt(
@@ -596,6 +1491,7 @@ def render_receipt(
     limits: str,
     day: str,
     session: str = "",
+    contract: str = "",
 ) -> str:
     # Contract section 5. The em dash is the one used in the card template.
     lines = [
@@ -604,9 +1500,11 @@ def render_receipt(
     ]
     if session:
         lines.append(f"- Session: {session}")
+    lines.append(f"- Base: {base}   Result: {result}")
+    if contract:
+        lines.append(f"- Contract: {contract}")
     lines.extend(
         [
-            f"- Base: {base}   Result: {result}",
             f"- Did: {did}",
             f"- Checks: {checks}",
             f"- State: {render_state(state)}",
@@ -735,6 +1633,8 @@ def update_card(
     context: str | None = None,
     rollback: str | None = None,
     decision: str | None = None,
+    evidence: str | None = None,
+    delivery: dict[str, str] | None = None,
     day: str | None = None,
 ) -> list[str]:
     """Update allowed non-permission fields and body sections of a card.
@@ -765,6 +1665,29 @@ def update_card(
             raise CartableError('memory must be "written: …" or "not needed: …"')
         _set_or_insert_top_level(doc, "memory", clean, after="base")
         updated.append("memory")
+    if evidence is not None:
+        clean_evidence = one_line(evidence)
+        if clean_evidence != "strict":
+            raise CartableError("evidence must be strict")
+        existing_evidence = doc.scalar("evidence")
+        if existing_evidence is not None and existing_evidence.is_map:
+            raise CartableError("evidence must be absent or strict")
+        _set_or_insert_top_level(doc, "evidence", clean_evidence, after="status")
+        updated.append("evidence")
+    if delivery:
+        for delivery_key, delivery_value in delivery.items():
+            if delivery_key not in DELIVERY_KEYS:
+                raise CartableError(
+                    f"unknown delivery key {delivery_key!r}; expected merge, deploy, publish"
+                )
+            if delivery_value not in DELIVERY_VALUES:
+                raise CartableError(
+                    f"invalid delivery value {delivery_value!r}; expected required or n/a"
+                )
+        doc.ensure_top_level_map("delivery", after="permissions")
+        for delivery_key, delivery_value in delivery.items():
+            doc.set_map_value("delivery", delivery_key, delivery_value)
+        updated.append("delivery")
     if roles:
         valid_roles = {"orchestrator", "planner", "worker", "verifier"}
         for role_key, role_val in roles.items():

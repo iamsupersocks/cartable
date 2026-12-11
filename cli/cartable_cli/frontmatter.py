@@ -60,6 +60,40 @@ class Document:
         self.lines[item.line] = _render_line(item, value)
         self._reparse()
 
+    def ensure_top_level_map(self, key: str, *, after: str) -> None:
+        existing = self.scalar(key)
+        if existing is not None:
+            if not existing.is_map:
+                raise CartableError(f"{key} is not a map")
+            return
+        anchor_name = after if self.scalar(after) is not None else "status"
+        anchor = self.scalar(anchor_name)
+        index = anchor.line + 1 if anchor is not None else 1
+        if anchor is not None:
+            for item in self.scalars:
+                if item.parent == anchor.key and item.line >= index:
+                    index = item.line + 1
+        self.lines.insert(index, f"{key}:")
+        self._reparse()
+
+    def set_map_value(self, parent: str, key: str, value: str) -> None:
+        existing = self.scalar(key, parent)
+        if existing is not None:
+            if existing.is_map:
+                raise CartableError(f"{parent}.{key} is a map")
+            self.set_scalar(key, value, parent=parent)
+            return
+        parent_item = self.scalar(parent)
+        if parent_item is None or not parent_item.is_map:
+            raise CartableError(f"field not found: {parent}")
+        index = parent_item.line + 1
+        for item in self.scalars:
+            if item.parent == parent and item.line >= index:
+                index = item.line + 1
+        rendered = format_value(value, False)
+        self.lines.insert(index, f"{parent_item.indent}  {key}: {rendered}")
+        self._reparse()
+
     def insert_top_level(self, key: str, value: str, after: str = "id") -> None:
         existing = self.scalar(key)
         if existing is not None and not existing.is_map:
@@ -142,7 +176,7 @@ def parse_lines(lines: list[str]) -> Document:
 
 
 _LIST_ITEM = re.compile(r"^[ \t]*-\s+")
-_MAP_KEYS = frozenset({"permissions", "roles"})
+_MAP_KEYS = frozenset({"permissions", "roles", "delivery"})
 
 
 def _next_nonempty_indent(lines: list[str], start: int, end: int) -> int:

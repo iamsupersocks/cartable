@@ -15,6 +15,8 @@ from cartable_cli.cards import (
     STATES,
     WHO_MAY_SET,
     card_id_from_name,
+    contract_digest,
+    decide_evidence,
     display_path,
     filename_title,
     find_card,
@@ -29,6 +31,7 @@ from cartable_cli.cards import (
     next_id,
     one_line,
     owner_name,
+    parse_delivery_arg,
     parse_grant,
     parse_state_arg,
     render_receipt,
@@ -123,6 +126,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="append a dated entry to the Decisions section",
     )
+    update.add_argument(
+        "--evidence",
+        default=None,
+        help="set evidence mode; the only accepted value is strict",
+    )
+    update.add_argument(
+        "--delivery",
+        default=None,
+        help="merge|deploy|publish=required|n/a, comma-separated",
+    )
     update.set_defaults(func=cmd_update)
 
     listing = sub.add_parser("list", parents=[common], help="list card id, status, and title")
@@ -154,10 +167,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--state",
         default=None,
         help="implemented=…,verified=…,published=…,deployed=… "
-        "(yes|no|failed|unknown|n/a; omitted keys default to unknown)",
+        "and optional merged=… "
+        "(yes|no|failed|unknown|n/a; omitted historical keys default to unknown; "
+        "merged is written only when provided)",
     )
     receipt.add_argument("--unknown", default="", help="what was not measured")
     receipt.add_argument("--limits", default="", help="limits and follow-ups")
+    receipt.add_argument(
+        "--pin-contract",
+        action="store_true",
+        help="write Contract as the SHA-256 of the current Scope and Acceptance",
+    )
     receipt.set_defaults(func=cmd_receipt)
 
     grant = sub.add_parser(
@@ -218,6 +238,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards",
     )
     check.set_defaults(func=cmd_check)
+
+    guidance = argparse.ArgumentParser(add_help=False)
+    guidance.add_argument("card_id")
+    guidance.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="output the stable guidance object as JSON",
+    )
+    guidance.add_argument(
+        "--strict-session",
+        action="store_true",
+        help="treat missing or shared session ids as blocking, as check does",
+    )
+    nxt = sub.add_parser(
+        "next",
+        parents=[common, guidance],
+        help="print the next step for a card; does not run it",
+    )
+    nxt.set_defaults(func=cmd_guidance)
+    explain = sub.add_parser(
+        "explain",
+        parents=[common, guidance],
+        help="print why the card is in its current evidence state; does not write",
+    )
+    explain.set_defaults(func=cmd_guidance)
 
     vgrants = sub.add_parser(
         "verify-grants",
@@ -337,6 +383,9 @@ def cmd_update(args: argparse.Namespace) -> None:
         val = getattr(args, attr)
         if val is not None:
             roles[key] = val
+    delivery = None
+    if args.delivery is not None:
+        delivery = parse_delivery_arg(args.delivery)
     update_card(
         doc,
         title=args.title,
@@ -351,6 +400,8 @@ def cmd_update(args: argparse.Namespace) -> None:
         context=args.context,
         rollback=args.rollback,
         decision=args.decision,
+        evidence=args.evidence,
+        delivery=delivery,
         day=today(),
     )
     save_document(doc, path)
@@ -417,6 +468,7 @@ def cmd_receipt(args: argparse.Namespace) -> None:
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
     doc = load_document(path)
+    contract = contract_digest(doc) if args.pin_contract else ""
     block = render_receipt(
         role=args.role,
         who=who,
@@ -429,6 +481,7 @@ def cmd_receipt(args: argparse.Namespace) -> None:
         unknown=one_line(args.unknown),
         limits=one_line(args.limits),
         day=today(),
+        contract=contract,
     )
     doc.append_to_section("Receipts", block)
     save_document(doc, path)
@@ -583,6 +636,44 @@ def cmd_verify_grants(args: argparse.Namespace) -> int:
     for violation in report.violations:
         print(f"FAIL {violation.format()}", file=sys.stderr)
     return 0 if report.ok else 1
+
+
+def cmd_guidance(args: argparse.Namespace) -> None:
+    _project, cartable = resolve_layout(args.root)
+    path = find_card(cartable, args.card_id)
+    doc = load_document(path)
+    decision = decide_evidence(
+        doc, iter_receipts(doc.text()), strict_session=args.strict_session
+    )
+    payload = decision.guidance
+    if args.as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    print(format_guidance(payload))
+
+
+def format_guidance(payload: dict) -> str:
+    lines = [
+        f"id: {payload['id']}",
+        f"status: {payload['status']}",
+        f"reason: {payload['reason']}",
+        f"owner_role: {payload['owner_role']}",
+        f"next: {payload['next']}",
+        "limitations: " + ", ".join(payload["limitations"]),
+    ]
+    evidence = payload["evidence"]
+    if not evidence:
+        lines.append("evidence: none")
+        return "\n".join(lines)
+    lines.append("evidence:")
+    for item in evidence:
+        candidate = "null" if item["candidate"] is None else item["candidate"]
+        verified = "null" if item["verified"] is None else item["verified"]
+        lines.append(
+            f"- role: {item['role']} date: {item['date']} "
+            f"candidate: {candidate} verified: {verified}"
+        )
+    return "\n".join(lines)
 
 
 def cmd_stats(args: argparse.Namespace) -> None:

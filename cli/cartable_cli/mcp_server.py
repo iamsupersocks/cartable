@@ -26,12 +26,17 @@ from typing import Any, Callable, TextIO
 from cartable_cli import __version__
 from cartable_cli.cards import (
     DECISIONS_MD,
+    DELIVERY_KEYS,
+    DELIVERY_VALUES,
     GRANTS,
+    OPTIONAL_STATE_KEYS,
     STATE_KEYS,
     STATE_VALUES,
     STATES,
     WHO_MAY_SET,
     card_id_from_name,
+    contract_digest,
+    decide_evidence,
     filename_title,
     find_card,
     iter_card_paths,
@@ -42,6 +47,7 @@ from cartable_cli.cards import (
     next_id,
     one_line,
     owner_name,
+    parse_delivery_arg,
     parse_state_arg,
     render_receipt,
     resolve_layout,
@@ -212,8 +218,9 @@ def _parse_mcp_state(raw: Any) -> dict[str, str]:
         return parse_state_arg(raw)
     if isinstance(raw, dict):
         result = {key: "unknown" for key in STATE_KEYS}
+        allowed_state = set(STATE_KEYS) | set(OPTIONAL_STATE_KEYS)
         for key, value in raw.items():
-            if key not in STATE_KEYS:
+            if key not in allowed_state:
                 raise ToolError(
                     "invalid_input",
                     f"unknown state key {key!r}; valid keys: {', '.join(STATE_KEYS)}",
@@ -507,6 +514,8 @@ def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
             "context",
             "rollback",
             "decision",
+            "evidence",
+            "delivery",
         },
         "cartable_update",
     )
@@ -526,11 +535,13 @@ def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
         "context",
         "rollback",
         "decision",
+        "evidence",
     ):
         val = arguments.get(key)
         if val is not None and not isinstance(val, str):
             raise ToolError("invalid_input", f"parameter '{key}' must be a string")
         str_fields[key] = val
+    delivery = _parse_mcp_delivery(arguments.get("delivery"))
 
     raw_roles = arguments.get("roles")
     roles: dict[str, str] | None = None
@@ -560,6 +571,8 @@ def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
         context=str_fields["context"],
         rollback=str_fields["rollback"],
         decision=str_fields["decision"],
+        evidence=str_fields["evidence"],
+        delivery=delivery,
         day=today(),
     )
     save_document(doc, path)
@@ -586,6 +599,7 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
             "state",
             "unknown",
             "limits",
+            "pin_contract",
         },
         "cartable_receipt",
     )
@@ -602,10 +616,12 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
     checks = one_line(_require_str(arguments, "checks", required=False, allow_empty=True))
     unknown = one_line(_require_str(arguments, "unknown", required=False, allow_empty=True))
     limits = one_line(_require_str(arguments, "limits", required=False, allow_empty=True))
+    pin_contract = _optional_bool(arguments, "pin_contract", False)
 
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
     doc = load_document(path)
+    contract = contract_digest(doc) if pin_contract else ""
     block = render_receipt(
         role=role,
         who=who,
@@ -618,6 +634,7 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
         unknown=unknown,
         limits=limits,
         day=today(),
+        contract=contract,
     )
     doc.append_to_section("Receipts", block)
     save_document(doc, path)
@@ -661,6 +678,52 @@ def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
         "status": target,
         "path": _rel_path(path, project),
     }
+
+
+def _parse_mcp_delivery(raw: Any) -> dict[str, str] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return parse_delivery_arg(raw)
+    if isinstance(raw, dict):
+        if not raw:
+            raise ToolError("invalid_input", "delivery is empty")
+        found: dict[str, str] = {}
+        for key, value in raw.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise ToolError("invalid_input", "delivery entries must be strings")
+            if key not in DELIVERY_KEYS:
+                raise CartableError(
+                    f"unknown delivery key {key!r}; expected merge, deploy, publish"
+                )
+            if value not in DELIVERY_VALUES:
+                raise CartableError(
+                    f"invalid delivery value {value!r}; expected required or n/a"
+                )
+            found[key] = value
+        return found
+    raise ToolError("invalid_input", "delivery must be a string or an object")
+
+
+def _handle_guidance(arguments: dict[str, Any], config: ServerConfig, tool_name: str) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "card_id", "strict_session"}, tool_name)
+    card_id = _require_str(arguments, "card_id")
+    strict_session = _optional_bool(arguments, "strict_session", False)
+    _project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    doc = load_document(path)
+    decision = decide_evidence(
+        doc, iter_receipts(doc.text()), strict_session=strict_session
+    )
+    return decision.guidance
+
+
+def _handle_next(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    return _handle_guidance(arguments, config, "cartable_next")
+
+
+def _handle_explain(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    return _handle_guidance(arguments, config, "cartable_explain")
 
 
 def _handle_claim(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
@@ -799,6 +862,54 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "cartable_next",
+        "description": (
+            "Read-only next step for one card. Returns id, status, reason, owner_role, "
+            "next, limitations, and evidence. Does not run the step, grant, or write memory."
+        ),
+        "read_only": True,
+        "orchestrator_only": False,
+        "idempotent": True,
+        "handler": _handle_next,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "strict_session": {
+                    "type": "boolean",
+                    "description": "Treat missing or shared session ids as blocking.",
+                },
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_explain",
+        "description": (
+            "Read-only explanation of one card's evidence state. Same object as cartable_next. "
+            "Does not echo Outcome, Scope, Acceptance, receipt prose, Who, or the owner name."
+        ),
+        "read_only": True,
+        "orchestrator_only": False,
+        "idempotent": True,
+        "handler": _handle_explain,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "strict_session": {
+                    "type": "boolean",
+                    "description": "Treat missing or shared session ids as blocking.",
+                },
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "cartable_stats",
         "description": "Compute field-report counts (status, verification, refusals, grants, cycle days) from cartable/cards/ without exposing card titles or receipt text.",
         "read_only": True,
@@ -875,7 +986,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "cartable_update",
-        "description": "Update non-permission fields and sections (title, repo, base, budget, memory, roles, outcome, scope, acceptance, context, rollback, decision) on an existing card (requires --allow-mutations and orchestrator role).",
+        "description": "Update non-permission fields and sections (title, repo, base, budget, memory, roles, outcome, scope, acceptance, context, rollback, decision, evidence, delivery) on an existing card (requires --allow-mutations and orchestrator role).",
         "read_only": False,
         "orchestrator_only": True,
         "idempotent": False,
@@ -911,6 +1022,25 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "description": "Appends a dated decision entry to ## Decisions.",
                 },
+                "evidence": {
+                    "type": "string",
+                    "description": "Evidence mode. The only accepted value is strict.",
+                },
+                "delivery": {
+                    "description": "merge, deploy, and publish as required or n/a. String merge=required,deploy=n/a or an object.",
+                    "oneOf": [
+                        {"type": "string"},
+                        {
+                            "type": "object",
+                            "properties": {
+                                "merge": {"type": "string", "enum": ["required", "n/a"]},
+                                "deploy": {"type": "string", "enum": ["required", "n/a"]},
+                                "publish": {"type": "string", "enum": ["required", "n/a"]},
+                            },
+                            "additionalProperties": False,
+                        },
+                    ],
+                },
                 "root": _ROOT_PROP,
             },
             "required": ["card_id"],
@@ -939,14 +1069,14 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "did": {"type": "string"},
                 "checks": {"type": "string"},
                 "state": {
-                    "description": "Comma-separated string or object of implemented/verified/published/deployed -> yes|no|failed|unknown|n/a.",
+                    "description": "Comma-separated string or object of implemented/verified/published/deployed, plus optional merged, -> yes|no|failed|unknown|n/a. merged is stored only when provided.",
                     "oneOf": [
                         {"type": "string"},
                         {
                             "type": "object",
                             "properties": {
-                                k: {"type": "string", "enum": list(STATE_VALUES)}
-                                for k in STATE_KEYS
+                                state_key: {"type": "string", "enum": list(STATE_VALUES)}
+                                for state_key in (*STATE_KEYS, *OPTIONAL_STATE_KEYS)
                             },
                             "additionalProperties": False,
                         },
@@ -954,6 +1084,10 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 },
                 "unknown": {"type": "string"},
                 "limits": {"type": "string"},
+                "pin_contract": {
+                    "type": "boolean",
+                    "description": "Write Contract as the SHA-256 of the current Scope and Acceptance.",
+                },
                 "root": _ROOT_PROP,
             },
             "required": ["card_id", "role", "who"],

@@ -19,10 +19,12 @@ from cartable_cli.cards import (
     card_id_from_name,
     is_granted,
     iter_card_paths,
+    decide_evidence,
     iter_receipts,
     load_document,
+    memory_ok,
     parse_grant_did,
-    verifier_yes_after_last_worker,
+    worker_window_verdict,
 )
 from cartable_cli.errors import CartableError
 
@@ -72,6 +74,7 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
     cards_refused_at_least_once = 0
     cards_refused_then_done = 0
     cards_done_without_verifier = 0
+    evidence_accepted = 0
     worker_runs = 0
     worker_changes = 0
     worker_changes_after_refusal = 0
@@ -124,9 +127,7 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
 
         prev_worker_who = ""
         refusal_since_last_worker = False
-
-        first_worker_who = ""
-        first_worker_window_closed = False
+        first_worker_scored = False
 
         for idx, receipt in enumerate(receipts):
             if receipt.role in receipts_by_role:
@@ -146,15 +147,10 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
                     worker_changes += 1
                     if refusal_since_last_worker:
                         worker_changes_after_refusal += 1
-                if first_worker_who and not first_worker_window_closed:
-                    # A second worker run began before any verifier verdict on the first run.
-                    first_worker_window_closed = True
                 if who:
                     prev_worker_who = who
-                    if not first_worker_who:
-                        first_worker_who = who
                 refusal_since_last_worker = False
-
+                window_value = worker_window_verdict(receipts, idx)
                 if by_worker and who:
                     entry = worker_metrics.setdefault(
                         who,
@@ -169,18 +165,18 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
                     )
                     entry["runs"] += 1
                     entry["cards"].add(path.name)
-                    # Find first verifier verdict before the next worker receipt.
-                    for later in receipts[idx + 1 :]:
-                        if later.role == "worker":
-                            break
-                        if later.role == "verifier":
-                            verdict = later.state.get("verified")
-                            if verdict == "yes":
-                                entry["verified_pass"] += 1
-                                break
-                            if verdict == "failed":
-                                entry["verified_fail"] += 1
-                                break
+                    if window_value == "yes":
+                        entry["verified_pass"] += 1
+                    elif window_value == "failed":
+                        entry["verified_fail"] += 1
+                    if not first_worker_scored:
+                        first_worker_scored = True
+                        if window_value in {"yes", "failed"}:
+                            entry["first_pass_checked"] += 1
+                            if window_value == "yes":
+                                entry["first_pass_accepted"] += 1
+                elif not first_worker_scored:
+                    first_worker_scored = True
 
             elif receipt.role == "verifier":
                 has_verifier = True
@@ -188,18 +184,6 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
                 if verdict == "failed":
                     refused = True
                     refusal_since_last_worker = True
-                if (
-                    by_worker
-                    and first_worker_who
-                    and not first_worker_window_closed
-                    and verdict in {"yes", "failed"}
-                ):
-                    first_worker_window_closed = True
-                    entry = worker_metrics.get(first_worker_who)
-                    if entry is not None:
-                        entry["first_pass_checked"] += 1
-                        if verdict == "yes":
-                            entry["first_pass_accepted"] += 1
 
             elif receipt.role == "human":
                 for line in [*receipt.dids, *receipt.legacy_grants]:
@@ -220,8 +204,12 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
             cards_refused_at_least_once += 1
             if status == "done":
                 cards_refused_then_done += 1
+        decision = decide_evidence(doc, receipts, strict_session=False)
+        if decision.qa_accepted:
+            evidence_accepted += 1
+        closure_ok = decision.accepted and memory_ok(doc.value("memory", default=""))
         if status == "done":
-            if not verifier_yes_after_last_worker(receipts):
+            if not closure_ok:
                 cards_done_without_verifier += 1
             if card_dates:
                 span_days = float(max(0, (max(card_dates) - min(card_dates)).days))
@@ -267,6 +255,7 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
         "refusal_rate": refusal_rate,
         "cards_refused_then_done": cards_refused_then_done,
         "cards_done_without_verifier": cards_done_without_verifier,
+        "evidence_accepted": evidence_accepted,
         "worker_changes": worker_changes,
         "worker_changes_after_refusal": worker_changes_after_refusal,
         "grant_lines": grant_lines,
@@ -335,6 +324,7 @@ def format_stats_table(stats: dict[str, Any]) -> str:
             ("  refused at least once (verified=failed)", str(stats["cards_refused_at_least_once"])),
             ("  refused then done", str(stats["cards_refused_then_done"])),
             ("Done without verifier receipt", str(stats["cards_done_without_verifier"])),
+            ("Evidence accepted", str(stats["evidence_accepted"])),
             ("Worker changes", str(stats["worker_changes"])),
             ("  after refusal", str(stats["worker_changes_after_refusal"])),
             ("Human grant lines", str(stats["grant_lines"])),

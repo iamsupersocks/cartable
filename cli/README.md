@@ -47,7 +47,7 @@ CARTABLE_ID_PREFIX=b cartable open --title "Separate card"
 
 ### update
 
-Update non-permission fields and sections of an existing card (`--title`, `--repo`, `--base`, `--budget`, `--memory`, `--role-orchestrator`, `--role-planner`, `--role-worker`, `--role-verifier`, `--outcome`, `--scope`, `--acceptance`, `--context`, `--rollback`, and `--decision`, which appends a dated entry to `## Decisions`). Permissions, status, id, and owner stay on their dedicated gated commands.
+Update non-permission fields and sections of an existing card (`--title`, `--repo`, `--base`, `--budget`, `--memory`, `--role-orchestrator`, `--role-planner`, `--role-worker`, `--role-verifier`, `--outcome`, `--scope`, `--acceptance`, `--context`, `--rollback`, `--decision`, `--evidence`, and `--delivery`). `--decision` appends a dated entry to `## Decisions`. `--evidence` accepts only `strict` (omit it to keep a legacy card). `--delivery` sets `merge`, `deploy`, and `publish` to `required` or `n/a`. Permissions, status, id, and owner stay on their dedicated gated commands.
 
 ```bash
 cartable update 0001 --repo acme/api --base main@3f2a91c \
@@ -55,6 +55,7 @@ cartable update 0001 --repo acme/api --base main@3f2a91c \
   --acceptance '- [ ] Sixth attempt returns 429.' \
   --decision "Key the limiter on the trusted proxy address — raw headers are forgeable."
 cartable update 0001 --memory "written: ../memory/decisions.md"
+cartable update 0001 --evidence strict --delivery merge=n/a,deploy=required,publish=n/a
 ```
 
 ### list
@@ -76,7 +77,9 @@ cartable show 0001
 
 ### receipt
 
-Append a receipt in the format of the contract, section 5. `--role` is `planner`, `worker`, `verifier`, `orchestrator`, or `human`. Pass `--session <id>` to record a session or thread identifier so `status done` and `check` can reject self-verified cards where worker and verifier share the same session. State keys are only `implemented`, `verified`, `published`, and `deployed`. Values are `yes`, `no`, `failed`, `unknown`, or `n/a`. Keys omitted from `--state` are written as `unknown`.
+Append a receipt in the format of the contract, section 5. `--role` is `planner`, `worker`, `verifier`, `orchestrator`, or `human`. Pass `--session <id>` to record a session or thread identifier so `status done` and `check` can reject self-verified cards where worker and verifier share the same session. State keys are `implemented`, `verified`, `published`, and `deployed`. Values are `yes`, `no`, `failed`, `unknown`, or `n/a`. Keys omitted from `--state` are written as `unknown`. Optional `merged` is written only when `--state` includes it.
+
+`--base` and `--result` may carry an explicit candidate: `commit:<7-64 hex>` or `artifact:<id>` (`id` is 1 to 64 of `A-Za-z0-9._-`). The legacy form `commit <sha>` still counts. `commit:aaaaaaaZ` is rejected rather than read as a shorter sha. An empty `--base` still leaves `Result` intact. One line may carry both, and a receipt may carry only `Result`. A second `Base`, `Result`, or `Contract` line in that receipt is ambiguous. `--pin-contract` writes `- Contract: <64 lowercase hex>` from the current Scope and Acceptance. The worker candidate is `Result`. The verifier candidate is `Base`, never the verifier `Result`. Strict delivery does not use `Base` when `Result` has no candidate. Prose in `Did` or `Checks` is not a candidate. `--evidence` accepts only `strict`; an empty or other value is invalid, and omitting the field keeps a legacy card. A second visible `## Scope`, `## Acceptance`, or `## Receipts` heading is ambiguous. Headings inside HTML comments do not count.
 
 ```bash
 cartable receipt 0001 --role worker --who "Harness B, model Y" \
@@ -128,11 +131,29 @@ cartable status 0001 done --as orchestrator
 `done` is refused when:
 
 - the role is not `orchestrator` (a worker cannot close the card);
-- no verifier receipt has `verified=yes` after the last worker receipt;
+- the shared evidence decision does not accept (no decisive `verified=yes` after the last worker, a later `verified=failed`, explicit candidates that disagree, a malformed token such as `commit:aaaaaaaZ`, a contract pin that does not match, a strict card missing a worker Result candidate, a verifier Base candidate, or `--pin-contract`, a second visible Scope, Acceptance, or Receipts section, a second Base, Result, or Contract binding, a shared session, required delivery that is not evidenced, a malformed receipt State line, or a receipt hidden in an HTML comment);
 - the accepting verifier receipt shares a `- Session:` id with the last worker receipt (or omits `- Session:` when `--strict-session` is passed);
 - `memory` is not `written: <link>` or `not needed: <reason>`.
 
-The command exits non-zero and prints the reason.
+`verified=unknown` is not a pass and not a failure. `verified=failed` is a real rejection. A grant, including `deploy: true`, does not evidence delivery. The command exits non-zero and prints the reason.
+
+### next
+
+Print the next step for one card. The command does not run that step, grant a permission, or write memory.
+
+```bash
+cartable next 0001
+cartable next 0001 --json
+```
+
+### explain
+
+Print the same guidance as `next`: `id`, `status`, `reason`, `owner_role`, `next`, sorted `limitations`, and `evidence` (the last worker, the decisive verifier, and each distinct delivery receipt that satisfies a required step). Strict cards omit legacy limitations. `next` names the action and the role, including `cartable status <id> done --as orchestrator` when the card is eligible, and it says which pin, candidate, or delivery step is missing. `id` is shown only when it is a number or a prefix-number. `status` is shown only when it is a contract state. A path or other malformed value is omitted and is not copied into a done command. The text does not echo Outcome, Scope, Acceptance, receipt prose, `Who`, the owner name, or a file path.
+
+```bash
+cartable explain 0001
+cartable explain 0001 --json
+```
 
 ### claim
 
@@ -194,7 +215,7 @@ Why this exists: plain Markdown files alone cannot stop an agent with direct dis
 
 ### stats
 
-Read `cartable/cards/*.md` and print the field-report summary table (cards by status, planner/worker/verifier coverage, refusals `verified=failed`, refused-then-done, worker changes, commit-bound grants, memory coverage, and median/p25/p75 days from first receipt to done). Counts only by default — no card titles, file names, people, or receipt prose leave the folder.
+Read `cartable/cards/*.md` and print the field-report summary table (cards by status, planner/worker/verifier coverage, refusals `verified=failed`, refused-then-done, QA-accepted cards, worker changes, commit-bound grants, memory coverage, and median/p25/p75 days from first receipt to done). `evidence_accepted` counts QA chronology and candidate or pin bindings only. It does not wait on delivery, memory, or session independence. `cards_done_without_verifier` counts a `done` card whose closure is still invalid, including required delivery that is not evidenced. `cards_independently_verified` stays "at least one verifier receipt". In a worker window the last `yes` or `failed` wins. Counts only by default — no card titles, file names, people, or receipt prose leave the folder.
 
 ```bash
 cartable stats
@@ -240,6 +261,23 @@ cartable receipt 0001 --role orchestrator --who "Harness A, model X" \
   --state implemented=yes,verified=yes,published=n/a,deployed=n/a
 cartable status 0001 done --as orchestrator
 cartable check
+cartable explain 0001
+```
+
+Strict cards opt in. This records a candidate, a contract pin, and required deploy evidence, then asks what to do next without doing it:
+
+```bash
+cartable update 0001 --evidence strict --delivery merge=n/a,deploy=required,publish=n/a
+cartable receipt 0001 --role worker --who "Harness B, model Y" \
+  --base "commit:aaaaaaa" --result "commit:bbbbbbb" --pin-contract \
+  --state implemented=yes,verified=no,published=n/a,deployed=n/a
+cartable receipt 0001 --role verifier --who "Harness C, model Z" \
+  --base "commit:bbbbbbb" --pin-contract \
+  --state implemented=yes,verified=yes,published=n/a,deployed=n/a
+cartable receipt 0001 --role orchestrator --who "Harness A, model X" \
+  --result "commit:bbbbbbb" \
+  --state implemented=yes,verified=yes,published=n/a,deployed=yes
+cartable next 0001 --json
 ```
 
 ## MCP server

@@ -185,6 +185,7 @@ def test_stats_counts_quartiles_privacy_and_scorecard(project: Path, monkeypatch
     assert data["refusal_rate"] == 0.5
     assert data["cards_refused_then_done"] == 1
     assert data["cards_done_without_verifier"] == 0
+    assert data["evidence_accepted"] == 2
     assert data["worker_changes"] == 1
     assert data["worker_changes_after_refusal"] == 1
     assert data["grant_lines"] == 2
@@ -232,6 +233,8 @@ def test_stats_on_repository_example_card():
     assert data["cards_total"] == 1
     assert data["cards_done"] == 1
     assert data["cards_independently_verified"] == 1
+    assert data["cards_done_without_verifier"] == 0
+    assert data["evidence_accepted"] == 1
     assert data["cards_refused_at_least_once"] == 1
     assert data["cards_refused_then_done"] == 1
     # Observational suffix '(observed in the run log)' is normalized away.
