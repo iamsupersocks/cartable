@@ -15,6 +15,8 @@ import pytest
 from cartable_cli import __version__
 from cartable_cli import mcp_server as mcp
 
+from conftest import open_card
+
 
 def _call(name: str, arguments: dict, config: mcp.ServerConfig) -> tuple[bool, dict]:
     reply = mcp.handle_message(
@@ -44,6 +46,8 @@ def test_tool_list_annotations_filtering_and_no_grant_tool():
         "cartable_list",
         "cartable_show",
         "cartable_check",
+        "cartable_next",
+        "cartable_explain",
         "cartable_stats",
         "cartable_verify_grants",
         "cartable_init",
@@ -67,6 +71,8 @@ def test_tool_list_annotations_filtering_and_no_grant_tool():
         "cartable_list",
         "cartable_show",
         "cartable_check",
+        "cartable_next",
+        "cartable_explain",
         "cartable_stats",
         "cartable_verify_grants",
     }
@@ -475,7 +481,24 @@ def test_stdio_subprocess_roundtrip(tmp_path: Path):
     lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     assert len(lines) == 5  # notification produces no response
     assert lines[0]["result"]["serverInfo"]["name"] == "cartable-mcp"
-    assert len(lines[1]["result"]["tools"]) == 12
+    tool_names = [tool["name"] for tool in lines[1]["result"]["tools"]]
+    assert tool_names == [
+        "cartable_list",
+        "cartable_show",
+        "cartable_check",
+        "cartable_next",
+        "cartable_explain",
+        "cartable_stats",
+        "cartable_verify_grants",
+        "cartable_init",
+        "cartable_open",
+        "cartable_update",
+        "cartable_receipt",
+        "cartable_status",
+        "cartable_claim",
+        "cartable_release",
+    ]
+    assert len(tool_names) == 14
     assert lines[2]["result"]["isError"] is False
     assert lines[3]["result"]["structuredContent"]["id"] == "0001"
     assert lines[4]["result"]["structuredContent"]["count"] == 1
@@ -529,3 +552,28 @@ def test_path_traversal_and_receipt_injection_blocked(project: Path):
     with pytest.raises(SystemExit) as exc:
         mcp.main(["--allowed-roles", "human"])
     assert exc.value.code == 2
+
+
+def test_mcp_delivery_object_keeps_comma_inside_the_value(project: Path):
+    path = open_card(project, outcome="Delivery object.")
+    cfg = mcp.ServerConfig(root=str(project), allow_mutations=True)
+    before = path.read_bytes()
+    is_err, payload = _call(
+        "cartable_update",
+        {"card_id": "0001", "delivery": {"deploy": "required,publish=n/a"}},
+        cfg,
+    )
+    assert is_err
+    assert "invalid delivery value" in payload["message"]
+    assert path.read_bytes() == before
+
+    is_err, payload = _call(
+        "cartable_update",
+        {"card_id": "0001", "delivery": {"deploy": "required", "publish": "n/a"}},
+        cfg,
+    )
+    assert not is_err
+    text = path.read_text(encoding="utf-8")
+    assert "deploy: required" in text
+    assert "publish: n/a" in text or 'publish: "n/a"' in text
+    assert "required,publish" not in text

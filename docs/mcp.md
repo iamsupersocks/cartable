@@ -18,7 +18,7 @@ PYTHONPATH=/path/to/cartable/cli python3 -m cartable_cli.mcp_server --root /path
 
 ## Security model (enforced in code)
 
-- **Read-only by default.** Without `--allow-mutations`, `tools/list` exposes only the five read-only tools (`cartable_list`, `cartable_show`, `cartable_check`, `cartable_stats`, `cartable_verify_grants`) and every mutating tool fails closed with `mutation_disabled`.
+- **Read-only by default.** Without `--allow-mutations`, `tools/list` exposes only the read-only tools (`cartable_list`, `cartable_show`, `cartable_check`, `cartable_next`, `cartable_explain`, `cartable_stats`, `cartable_verify_grants`) and every mutating tool fails closed with `mutation_disabled`.
 - **No `cartable_grant` tool.** Permissions come from a human on the CLI (`cartable grant …`) or on the board — an agent can inspect permissions through `cartable_show`, never grant them to itself.
 - **No `human` role over MCP.** `cartable_receipt` and `cartable_status` accept only `planner`, `worker`, `verifier`, and `orchestrator`.
 - **Optional role scoping.** Pass `--allowed-roles worker` for a worker profile or `--allowed-roles verifier` for a verifier profile. Orchestrator-only card management tools (`cartable_init`, `cartable_open`, `cartable_update`, `cartable_claim`, `cartable_release`) are both hidden from `tools/list` and refused at call time when `orchestrator` is not enabled.
@@ -32,13 +32,15 @@ PYTHONPATH=/path/to/cartable/cli python3 -m cartable_cli.mcp_server --root /path
 | `cartable_list` | read-only | List cards (`id`, `status`, `owner`, `title`, `path`), optional `status` filter |
 | `cartable_show` | read-only | Structured card summary, permissions, last receipt, and optional full `body` |
 | `cartable_check` | read-only | Lint one card or all cards (`ok`, `findings` with `path`, `line`, `message`, optional `strict_session`) |
-| `cartable_stats` | read-only | Field-report counts from `cartable/cards/` (counts only by default; optional `by_worker` scorecard) |
+| `cartable_next` | read-only | Next step for one card. Same object as `cartable_explain`. Does not run the step. |
+| `cartable_explain` | read-only | Same ordered object as `cartable_next`: `id`, `status`, `reason`, `owner_role`, `next`, `limitations`, `evidence`. No prose, names, or paths. |
+| `cartable_stats` | read-only | Field-report counts from `cartable/cards/` (counts only by default; optional `by_worker` scorecard). `evidence_accepted` is QA chronology and bindings, not delivery, memory, or sessions. |
 | `cartable_verify_grants` | read-only | Check cryptographic git signatures on grants, human receipts, post-grant contract edits, and `approvers.md` |
 | `cartable_init` | mutation (orchestrator) | Create `cartable/cards/_template.md` and `cartable/memory/decisions.md` if missing |
 | `cartable_open` | mutation (orchestrator) | Open a new `draft` card with `title`, optional `outcome` and `prefix` |
-| `cartable_update` | mutation (orchestrator) | Update non-permission fields and sections (`title`, `repo`, `base`, `budget`, `memory`, `roles`, `outcome`, `scope`, `acceptance`, `context`, `rollback`, `decision`) |
-| `cartable_receipt` | mutation | Append a contract section-5 receipt (`planner`, `worker`, `verifier`, `orchestrator`, optional `session`) |
-| `cartable_status` | mutation | Move a card's state (`done` requires `orchestrator`, verifier `verified=yes` after last worker receipt, distinct session, and valid `memory`) |
+| `cartable_update` | mutation (orchestrator) | Update non-permission fields and sections (`title`, `repo`, `base`, `budget`, `memory`, `roles`, `outcome`, `scope`, `acceptance`, `context`, `rollback`, `decision`, `evidence`, `delivery`). A `delivery` object checks each allowed key and its exact value; a comma inside a value does not become another field. |
+| `cartable_receipt` | mutation | Append a contract section-5 receipt (`planner`, `worker`, `verifier`, `orchestrator`, optional `session`, `pin_contract`, and optional `merged`) |
+| `cartable_status` | mutation | Move a card's state (`done` requires `orchestrator`, the shared evidence decision, distinct session, and valid `memory`) |
 | `cartable_claim` | mutation (orchestrator) | Claim ownership of a card (`ready → in_progress`) |
 | `cartable_release` | mutation (orchestrator) | Release ownership of a card |
 

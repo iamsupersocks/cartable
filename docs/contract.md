@@ -63,9 +63,9 @@ Where it lives depends on the [level](levels.md): a Markdown file in `cartable/c
 Rules:
 
 - A worker finishing its execution leaves the card in `in_progress`. Finishing is not verifying.
-- The verification receipt that allows `done` must come after the last worker receipt. A change made after verification needs a new verification.
-- If the outcome includes a merge or a deployment that has not happened, the card is not `done`, whatever the tests say.
-- A card limited to implementation may close after verification, with the effects that were not requested written as such.
+- The verification that allows `done` is the latest verifier receipt after the last worker receipt whose `verified` is `yes` or `failed`. A later `failed` revokes an earlier `yes`. A missing `verified` key is not `yes`. A change made after verification needs a new verification.
+- Merge, deploy, and publish are required only when the card's `delivery` map says `required`. Outcome prose, scope prose, and permission grants do not promise delivery and do not prove it.
+- A card with no `delivery` requirement may close after that accepting verification. Effects that were not requested stay `n/a`.
 - `human_review` is for real decisions. A detail that is reversible gets a stated assumption, not a question.
 
 ## 3. Roles
@@ -133,6 +133,29 @@ Rules:
 - An unavailable measurement is `unknown`, not `0` and not "passed".
 - A failure is a receipt too. Keep the evidence of every attempt; never retry silently with a different model.
 - The model that ran is the one seen in the run's traces. A profile name is not proof.
+
+### Evidence
+
+`evidence` is absent on a legacy card, or `strict`. An empty value, a map, or any other value is invalid. Legacy cards stay valid without a contract pin. Strict cards require an explicit candidate and `--pin-contract` on the last worker receipt and on the decisive verifier receipt. A strict card does not list legacy limitations.
+
+`Base` and `Result` stay separate fields, including when `Base` is empty. A rendered line `- Base:    Result: commit:<sha>` keeps an empty Base and that Result. The worker candidate is only that receipt's `Result`. The verifier candidate is only that receipt's `Base`. A verifier `Result` is never read as the verifier Base. In strict mode a delivery receipt does not substitute Base when Result has no candidate.
+
+Candidates are read only from `Base` and `Result`. An explicit candidate is `commit:<7-64 hex>` or `artifact:<1-64 of letters, digits, dot, underscore, hyphen>`. The token must be exact: `commit:aaaaaaaZ` is malformed and is not the sha `aaaaaaa`. Two different machine tokens in one field are ambiguous. The older form `commit <sha>` still counts when the field has no machine token. If both forms appear in one field, the machine form wins. `Did`, `Checks`, and Outcome are not evidence.
+
+`cartable receipt --pin-contract` writes `- Contract: <64 lowercase hex>`, the SHA-256 of the Scope body, a newline, `---`, a newline, and the Acceptance body, after comments are blanked, newlines are normalised, and trailing whitespace is removed. A pin that does not match the current sections blocks in both modes. Only worker and verifier pins count.
+
+A second visible `## Scope`, `## Acceptance`, or `## Receipts` heading is ambiguous in both modes. Headings inside HTML comments do not count. A second `- Base:`, `- Result:`, or `- Contract:` line in the same receipt is ambiguous too: closure does not keep the first binding and ignore the second. One line may still carry `Base` and `Result` together, including an empty `Base`, and a receipt may still carry only `Result`.
+
+```yaml
+delivery:
+  merge: required
+  deploy: required
+  publish: n/a
+```
+
+Each value is `required` or `n/a`. An absent map, or an absent key, means not required. `merge` is satisfied only by `merged=yes` on a receipt at or after the accepting verifier. `deploy` uses `deployed` and `publish` uses `published`. The value must be `yes`, and that receipt's output candidate must equal the accepted worker Result. Legacy mode may use Base only when Result itself has no candidate. Strict mode uses Result only. `no`, `failed`, `unknown`, `n/a`, a missing key, a different candidate, and a grant do not count. Each distinct satisfying receipt is kept, not only the last one. `merged` is written only when the receipt passes it; the historical four state keys stay the default.
+
+`cartable next <id>` and `cartable explain <id>` print the same ordered object: `id`, `status`, `reason`, `owner_role`, `next`, `limitations`, `evidence`. They do not run the next step, grant a permission, or write memory. `next` names the action and the role. It says which delivery step, pin, or candidate is missing or stale, and it keeps missing or unknown distinct from `verified=failed`. Orchestrator memory and delivery text does not ask for another QA pass. When the card is eligible the line is `Orchestrator: cartable status <id> done --as orchestrator`. The printed `id` is a number or a prefix-number, and the printed `status` is a contract state. Any other value, including a path, is omitted and is not copied into that command. A malformed or ambiguous receipt State line, a second visible Scope, Acceptance, or Receipts section, a second Base, Result, or Contract binding, or a receipt hidden in an HTML comment, is not eligible. Draft, blocked, human review, and ready stay those reasons. A memory proposal in a receipt is not a memory write.
 
 ## 6. Long-term memory
 
