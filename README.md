@@ -154,7 +154,7 @@ You don't need a server to start, and the levels are not a staircase you must cl
 | Level | Adds | What we use | Swap for |
 | --- | --- | --- | --- |
 | 0. Files | Cards, receipts and verifiable grants in the repository | Markdown in [`cartable/`](cartable/) + [`cartable-mcp`](docs/mcp.md) | Any folder versioned with the code |
-| 1. Board | A shared view for humans | Vikunja (self-hosted) | Any board with an API |
+| 1. Board | A shared view for humans | Vikunja (self-hosted) or [GitHub Projects](docs/github-projects.md) | Any board with an API |
 | 2. Queue | Execution order, dependencies, isolated workers | The Kanban of [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Any task queue agents can claim from |
 | 3. Memory | Governed Second Brain, project decisions and history | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any local Markdown or notes system with governed writes |
 
@@ -162,6 +162,7 @@ Details, costs and when to move up a level: [docs/levels.md](docs/levels.md). In
 
 - [MCP server (`cartable-mcp`)](docs/mcp.md): zero-dependency stdio server for Claude Code, Codex, Cursor, T3 Code and Hermes.
 - [Vikunja board](docs/vikunja.md): layout, agent account, grants an agent can match.
+- [GitHub Projects board](docs/github-projects.md): issue contracts, Project status field, receipts, grants, and a two-agent verification procedure.
 - [Queue with planner and isolated workers](docs/hermes.md), with an [example worker configuration](examples/workers.example.yaml).
 - [Obsidian memory](docs/obsidian.md): standalone local vault, three-layer split, repo bridges and governed agent access.
 - [Agent Skill](skill/cartable/SKILL.md) and [Instruction guard](docs/instruction-guard.md).
