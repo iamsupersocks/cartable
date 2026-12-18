@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="docs/img/cartable.png" alt="Cartable — a French leather schoolbag with a red clasp" width="170">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/supersocks/dark.svg">
+  <img src=".github/supersocks/light.svg" alt="Cartable in ASCII, with two straps and a red clasp" width="420">
+</picture>
 
 # Cartable
 
@@ -13,10 +16,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2ea043?style=flat-square" alt="License: MIT"></a>
   <a href="cli/pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+"></a>
   <a href="cli/"><img src="https://img.shields.io/badge/Runtime_Deps-Zero-24292f?style=flat-square" alt="Zero runtime dependencies"></a>
+  <a href="#star-history"><img src="https://img.shields.io/github/stars/iamsupersocks/cartable?style=flat-square&amp;color=bd543f" alt="GitHub stars · view Cartable’s star history"></a>
 </p>
 
+<p><strong><a href="#quick-start">Open your first card →</a></strong></p>
+
 <p>
-  <a href="#quick-start">Quick Start</a> ·
   <a href="docs/contract.md">Contract</a> ·
   <a href="docs/mcp.md">MCP Server</a> ·
   <a href="docs/obsidian.md">Obsidian Memory</a> ·
@@ -211,6 +216,19 @@ The contract and levels 1 to 3 run one person's daily work across several harnes
 
 - [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp): governed read and write access to an Obsidian vault, used here for level 3.
 - [Kairélys](https://github.com/optimikelabs/kairelys): task management for humans and agents inside Obsidian. A possible level 1–2 backend for people who want everything in the vault.
+
+## Star history
+
+If Cartable saved you from explaining the same task to a second agent, a ⭐ helps others find it.
+
+<p align="center">
+  <a href="https://www.star-history.com/#iamsupersocks/cartable&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=iamsupersocks%2Fcartable&amp;type=Date&amp;theme=dark">
+      <img src="https://api.star-history.com/svg?repos=iamsupersocks%2Fcartable&amp;type=Date" alt="Cartable on GitHub: cumulative stars by date. Open the interactive chart on Star History." width="640">
+    </picture>
+  </a>
+</p>
 
 ## License
 
