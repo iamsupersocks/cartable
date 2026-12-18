@@ -54,6 +54,7 @@ Out:
 <!--
 ### Receipt — <planner|worker|verifier|orchestrator|human> — YYYY-MM-DD
 - Who: <harness / model / person, as observed in the run>
+- Session: <session or thread id>
 - Base: <branch or commit>   Result: <commit, PR, artifact>
 - Did: <two lines>
 - Checks: <command → result>
@@ -61,5 +62,7 @@ Out:
 - Unknown: <what was not measured>
 - Limits and follow-ups: <…>
 
+Omit Session if the id is unavailable. With --strict-session, the last worker
+and the verifier reporting verified=yes must record different ids.
 State values: yes | no | failed | unknown | n/a
 -->
