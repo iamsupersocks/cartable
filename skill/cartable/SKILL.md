@@ -31,6 +31,7 @@ Append one per action:
 ```markdown
 ### Receipt — <role> — YYYY-MM-DD
 - Who: <harness / model / person, as observed in the run>
+- Session: <session or thread id>
 - Base: <branch or commit>   Result: <commit, PR, artifact>
 - Did: <two lines>
 - Checks: <command → result>
@@ -40,6 +41,8 @@ Append one per action:
 ```
 
 Each value is one of `yes`, `no`, `failed`, `unknown` or `n/a`. What was not measured is `unknown`, never zero and never "passed".
+
+Omit `Session` if the id is unavailable. With `--strict-session`, the last worker and the verifier reporting `verified=yes` must record different ids.
 
 ## Permissions
 

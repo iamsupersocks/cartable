@@ -60,6 +60,13 @@ def test_open_list_and_show_ignore_the_template_comment(project: Path):
     assert "### Receipt" not in out
 
 
+def test_handwritten_receipt_examples_include_session(project: Path):
+    for source in (open_card(project), REPO / "skill" / "cartable" / "SKILL.md"):
+        text = source.read_text(encoding="utf-8")
+        example = text.split("### Receipt — ", 1)[1].split("\n\n", 1)[0]
+        assert re.search(r"^- Session: <[^>\n]+>$", example, re.MULTILINE), source
+
+
 def test_draft_is_exempt_from_emptiness_and_ready_is_not(project: Path):
     open_card(project, title="Empty draft", outcome=None)
     code, out, err = invoke(["--root", str(project), "check"])
