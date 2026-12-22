@@ -72,6 +72,16 @@ _PIN_RE = re.compile(r"[0-9a-f]{64}\Z")
 _GRANT_ANY = re.compile(
     r"^Grants `([a-z]+)`(?: for commit [0-9a-fA-F]{7,64}| = (?:true|false))\.?$"
 )
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_QUOTE = re.compile(r"^ {0,3}> ?")
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|([0-9]{1,9})[.)])(?: {1,4}(?=[^ ])| (?= )|$)")
+_RULE = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
+_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)$")
+_ATX = re.compile(r"^ {0,3}#{1,6}(?: |$)")
+_TASK = re.compile(r"\s*(?:[-*+]|[0-9]+[.)])\s+\[[ xX]\]\s+")
+_TABLE = re.compile(r"^ {0,3}(?:\| *)?:?-+:? *(?:\| *:?-+:? *)*\|?$")
+_FOOTNOTE = re.compile(r"^ {0,3}\[\^[^\] ]+\]: *")
+_COMMENT_BLOCK = re.compile(r"^ {0,3}<!--")
 _LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
 _GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
 _GRANT_TRUE = re.compile(r"^Grants `([a-z]+)` = true\.?$")
@@ -111,6 +121,7 @@ class Receipt:
     result: str = ""
     contract: str | None = None
     binding_errors: list[tuple[int, str]] = field(default_factory=list)
+    owner_only: bool = False
 
 
 def today() -> str:
@@ -383,6 +394,122 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
     return heading, "\n".join(lines[heading + 1 : end])
 
 
+def _commented_lines(lines: list[str]) -> set[int]:
+    """Lines that Markdown puts inside an HTML comment, first line excluded.
+
+    This follows the block rules of GitHub's Markdown for what decides it: quotes,
+    list items, footnotes, paragraphs, tables, fenced code and comments. A comment
+    starts on a line that begins with ``<!--``, and ends with ``-->`` or with the
+    quote, list item or footnote it is in. A marker in a paragraph, a code span or a code block hides nothing.
+    """
+
+    def cells(row: str) -> int:
+        return len(re.findall(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", row.strip()))) + 1
+
+    hidden: set[int] = set()
+    outer: list[int] = []  # open containers: width of a list item, 0 for a quote, -4 for a footnote
+    leaf = ""  # what is open inside: "text", "table", the fence, "<!--", or nothing
+    before: str | None = None  # last line of the paragraph, None once it cannot head a table
+    bare = False  # the open list item has nothing in it yet
+    for index, line in enumerate(lines):
+        text = line.expandtabs(4).rstrip("\r")
+        depth = 0
+        for width in outer:
+            quote = None if width else _QUOTE.match(text)
+            if width and text.startswith(" " * abs(width)):
+                text = text[abs(width) :]
+            elif width and not text.strip(" "):
+                if line.rstrip("\r") if width < 0 else bare and depth == len(outer) - 1:
+                    break
+            elif quote:
+                text = text[quote.end() :]
+            else:
+                break
+            depth += 1
+        text = text.rstrip(" ")
+        inside = depth == len(outer)
+        bare = bare and inside and not text
+        if inside and leaf == "<!--":
+            hidden.add(index)
+            leaf = "" if "-->" in text else leaf
+            continue
+        fence = _FENCE.match(text)
+        if inside and leaf not in ("", "text", "table"):
+            if fence and fence.group(1).startswith(leaf) and not fence.group(2):
+                leaf = ""
+            continue
+        follows = leaf == "text"  # this line may continue a paragraph
+        opened: list[int] = []
+        while True:
+            quote = _QUOTE.match(text)
+            note = _FOOTNOTE.match(text)
+            item = None if quote or _RULE.match(text) else _LIST_ITEM.match(text)
+            if item and follows and inside and not opened:
+                # Only "1." and an item with text may interrupt a paragraph.
+                if item.end() == len(text) or item.group(1) not in (None, "1"):
+                    item = None
+            if quote or note:
+                opened.append(0 if quote else -4)
+                text = text[(quote or note).end() :]
+            elif item:
+                bare = item.end() == len(text)
+                opened.append(item.end() + bare)
+                text = text[item.end() :]
+                if _TASK.fullmatch(line.rstrip("\r")):
+                    bare, text = True, ""
+            else:
+                break
+        fence = _FENCE.match(text)
+        if fence and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
+            leaf = fence.group(1)
+        elif _COMMENT_BLOCK.match(text):
+            leaf = "" if "-->" in text else "<!--"
+        elif not text or _ATX.match(text) or _RULE.match(text):
+            leaf = ""
+        elif follows and not opened:
+            if inside and _UNDERLINE.match(text):
+                leaf = ""
+            elif inside and before is not None and _TABLE.match(text):
+                leaf = "table" if cells(text) == cells(before) else leaf
+                before = None
+            elif before is not None:
+                before = text
+            continue
+        elif text.startswith("    "):
+            leaf = ""
+        elif leaf != "table" or opened or not inside:
+            leaf = "text"
+            before = text
+        outer[depth:] = opened
+    return hidden
+
+
+def rollback_problem(doc: Document) -> tuple[int, str] | None:
+    """Line and reason when the card has no usable Rollback, or None.
+
+    A deploy grant needs a plan a reader can see, so a section whose heading is
+    inside an HTML comment does not count, whatever its text.
+    """
+    found = section_info(doc, "Rollback")
+    if found is None:
+        return 0, "the Rollback section is empty"
+    if not has_content(found[1], structured=False):
+        return found[0], "the Rollback section is empty"
+    hidden = _commented_lines(doc.lines)
+    if found[0] in hidden:
+        # A comment above can make the first match the wrong one: look for a title
+        # outside comments, however it is written, with text under it.
+        shown = [index for index, _name in doc.headings() if index not in hidden]
+        for index, line in enumerate(doc.lines):
+            title = blank_comments(line).split("<!--")[0].strip(" \t\r#*_")
+            if title == "Rollback" and index not in hidden:
+                end = min((other for other in shown if other > index), default=len(doc.lines))
+                if has_content("\n".join(doc.lines[index + 1 : end]), structured=False):
+                    return None
+        return found[0], "the Rollback heading is inside an HTML comment"
+    return None
+
+
 def protected_text(doc: Document, name: str) -> tuple[str, bool] | None:
     """Section text for contract pins and the grants guard, and whether it is plain.
 
@@ -494,9 +621,31 @@ def iter_receipts(text: str) -> list[Receipt]:
                 result=result,
                 contract=contract,
                 binding_errors=binding_errors,
+                owner_only=_names_owner_only(lines[start:end], role, who, day),
             )
         )
     return receipts
+
+
+def _names_owner_only(lines: list[str], role: str, who: str, day: str) -> bool:
+    """Whether a receipt is exactly what ``claim`` or ``release`` writes."""
+    written = [line.rstrip() for line in lines if line.strip()]
+    for verb in ("claimed", "released"):
+        text = render_receipt(
+            role="orchestrator",
+            who=who,
+            base="",
+            result="",
+            did=f"{verb} by {who}",
+            checks="",
+            state=parse_state_arg(None),
+            unknown="",
+            limits="",
+            day=day,
+        )
+        if role == "orchestrator" and written == [line.rstrip() for line in text.split("\n")]:
+            return True
+    return False
 
 
 def _parse_who_did(
@@ -878,6 +1027,56 @@ def verifier_session_problems(
     return problems
 
 
+def _closing_receipts(receipts: list[Receipt]) -> tuple[Receipt, Receipt] | None:
+    """The last worker receipt and the last orchestrator receipt after it.
+
+    ``claim`` and ``release`` also write orchestrator receipts. They only name
+    the owner, so they say nothing about who closes.
+    """
+    last_index = last_worker_index(receipts)
+    if last_index < 0:
+        return None
+    for receipt in reversed(receipts[last_index + 1 :]):
+        if receipt.role == "orchestrator" and not receipt.owner_only:
+            return receipts[last_index], receipt
+    return None
+
+
+def self_closing_problem(receipts: list[Receipt]) -> str | None:
+    """Set when the session that did the work also wrote the closing receipt."""
+    pair = _closing_receipts(receipts)
+    if pair is None:
+        return None
+    worker, closer = (receipt.session.strip() for receipt in pair)
+    if not worker or worker.casefold() != closer.casefold():
+        return None
+    return (
+        f"orchestrator receipt shares session {closer!r} with the last worker receipt "
+        "(the pass that did the work must not close the card)"
+    )
+
+
+def closing_warning(receipts: list[Receipt]) -> str | None:
+    """What to say when a card closes and the worker may have closed its own work.
+
+    Different session ids settle it. Without both ids, the same ``Who`` proves
+    nothing either way, since one model may run two separate passes.
+    """
+    problem = self_closing_problem(receipts)
+    if problem is not None:
+        return problem
+    pair = _closing_receipts(receipts)
+    if pair is None or all(receipt.session.strip() for receipt in pair):
+        return None
+    worker, closer = (receipt.who.strip().casefold() for receipt in pair)
+    if not worker or worker != closer:
+        return None
+    return (
+        "the last worker receipt and the orchestrator receipt have the same Who, and "
+        "without both '- Session:' ids nothing shows that a different pass closed the card"
+    )
+
+
 def parse_delivery_arg(spec: str) -> dict[str, str]:
     """Parse ``merge=required,deploy=n/a`` into a one-level delivery map."""
     found: dict[str, str] = {}
@@ -1126,6 +1325,9 @@ def decide_evidence(
             receipts, require_session=strict_session
         )
         problems.extend(session_problems)
+    self_closing = self_closing_problem(receipts) if strict_session else None
+    if self_closing is not None:
+        problems.append(self_closing)
 
     qa_state_blocked = bool(
         (last_worker is not None and last_worker.state_errors)
@@ -1170,6 +1372,7 @@ def decide_evidence(
     accepted = (
         qa_accepted
         and not session_problems
+        and self_closing is None
         and not delivery_gaps
         and not record_problems
     )
@@ -1249,6 +1452,7 @@ def decide_evidence(
         verifier_present=latest_verifier is not None,
         observed_verified=observed_verified,
         session_blocked=bool(session_problems),
+        self_closing=self_closing is not None,
         delivery_blocked=bool(delivery_gaps),
         delivery_missing=delivery_missing,
         accepted_candidate=_candidate_ref(worker_candidate),
@@ -1320,6 +1524,7 @@ def _guidance_reason(
     verifier_present: bool,
     observed_verified: str | None,
     session_blocked: bool,
+    self_closing: bool,
     delivery_blocked: bool,
     delivery_missing: list[str],
     accepted_candidate: str | None,
@@ -1457,6 +1662,14 @@ def _guidance_reason(
             "memory_missing",
             "orchestrator",
             "Orchestrator: set memory to written: <link> or not needed: <reason>. Do not re-run QA.",
+        )
+    if self_closing:
+        return (
+            "session_not_independent",
+            "orchestrator",
+            "Orchestrator: the session that did the work also wrote the last orchestrator "
+            "receipt. Accept the card from another session, with its own receipt. "
+            "Do not re-run QA.",
         )
     if status == "done":
         return ("done", "orchestrator", "No action.")

@@ -112,6 +112,10 @@ class Document:
                 found.append((index, match.group(1).strip()))
         return found
 
+    def headings(self) -> list[tuple[int, str]]:
+        """Every ``## `` line and its name, HTML comments included."""
+        return self._headings(self.lines)
+
     def _extents(self, name: str, *, visible: bool) -> list[tuple[int, int]]:
         """Heading line and end of every section with this name.
 

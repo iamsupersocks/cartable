@@ -18,7 +18,9 @@ from cartable_cli.cards import (
     iter_receipts,
     load_document,
     memory_ok,
+    rollback_problem,
     section_info,
+    self_closing_problem,
 )
 from cartable_cli.errors import CartableError
 from cartable_cli.frontmatter import Document
@@ -201,15 +203,10 @@ def check_text(
 
     deploy = doc.value("deploy", "permissions", None)
     if is_granted(deploy):
-        rollback = section_info(doc, "Rollback")
-        if rollback is None or not has_content(rollback[1], structured=False):
-            line = rollback[0] + 1 if rollback is not None else 1
+        rollback = rollback_problem(doc)
+        if rollback is not None:
             findings.append(
-                Finding(
-                    path,
-                    line,
-                    "deploy is granted but the Rollback section is empty",
-                )
+                Finding(path, rollback[0] + 1, f"deploy is granted but {rollback[1]}")
             )
 
     decision = decide_evidence(doc, receipts, strict_session=strict_session)
@@ -246,3 +243,18 @@ def check_text(
         for problem in decision.schema_problems:
             findings.append(Finding(path, _schema_line(doc, problem), problem))
     return findings
+
+
+def closing_notes(path: Path, text: str) -> list[Finding]:
+    """Done cards closed by the session that did the work. A warning, not an error."""
+    try:
+        doc = Document.parse(text)
+    except CartableError:
+        return []
+    status = doc.scalar("status")
+    if status is None or status.is_map or str(status.value) != "done":
+        return []
+    problem = self_closing_problem(iter_receipts(text))
+    if problem is None:
+        return []
+    return [Finding(path, status.line + 1, f"done card: {problem}")]

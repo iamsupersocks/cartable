@@ -85,7 +85,7 @@ Separation rules:
 - One branch and one isolated workspace per worker.
 - A new human instruction is added to the card and passed to the role it concerns. If the role cannot receive it, stop at a safe point and restart with the updated card. Never claim it was received.
 
-On a small task, one agent may hold several roles in sequence (plan, execute), but verification still happens in a separate pass with its own mandate.
+On a small task, one agent may hold several roles in sequence (plan, execute), but verification still happens in a separate pass with its own mandate, and the pass that did the work does not close the card.
 
 ## 4. Permissions
 

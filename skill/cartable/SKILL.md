@@ -51,6 +51,7 @@ Omit `Session` if the id is unavailable. With `--strict-session`, the last worke
 ## Closing
 
 - `done` requires a verifier receipt with `verified=yes` after the last worker receipt, and the delivery the card promised (merge, deploy) actually made. A card limited to implementation can close after verification, with the effects that were not requested marked `n/a`.
+- The session that did the work does not close the card. If you were both worker and orchestrator, stop after your receipt and let another session accept it.
 - Then ask whether the card is significant: did it change public behaviour, brand or promise; architecture, data, privacy or security; platform, distribution or a release candidate; a product decision, a lasting risk or the next action; a reusable method (skill, procedure, test, document); or open, close or promote a line of work?
 - If it is, add one entry to the project's long-term memory, or complete the existing entry for this card, and set `memory: "written: <link>"`. If agents may not write to memory in this project, put the entry in your closing receipt and move the card to `human_review` until a human adds it.
 - If it is not, set `memory: "not needed: <reason>"`.

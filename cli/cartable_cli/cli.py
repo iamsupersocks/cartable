@@ -15,12 +15,12 @@ from cartable_cli.cards import (
     STATES,
     WHO_MAY_SET,
     card_id_from_name,
+    closing_warning,
     decide_evidence,
     display_path,
     filename_title,
     find_card,
     grant_did,
-    has_content,
     is_granted,
     iter_card_paths,
     iter_receipts,
@@ -36,8 +36,8 @@ from cartable_cli.cards import (
     read_text,
     render_receipt,
     resolve_layout,
+    rollback_problem,
     save_document,
-    section_info,
     set_owner,
     slugify,
     template_bytes,
@@ -45,7 +45,13 @@ from cartable_cli.cards import (
     update_card,
     validate_prefix,
 )
-from cartable_cli.check import Finding, check_text, done_problems, duplicate_findings
+from cartable_cli.check import (
+    Finding,
+    check_text,
+    closing_notes,
+    done_problems,
+    duplicate_findings,
+)
 from cartable_cli.errors import CartableError
 from cartable_cli.frontmatter import Document
 from cartable_cli.grants_guard import verify_grants
@@ -259,7 +265,8 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument(
         "--strict-session",
         action="store_true",
-        help="require explicit, distinct '- Session:' ids on worker and verifier receipts for done",
+        help="require explicit, distinct '- Session:' ids on worker and verifier receipts for "
+        "done, and refuse when the worker's session also closes",
     )
     status.set_defaults(func=cmd_status)
 
@@ -290,7 +297,8 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--strict-session",
         action="store_true",
-        help="require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards",
+        help="require explicit, distinct '- Session:' ids on worker and verifier receipts for "
+        "done cards, and fail when the worker's session also closed",
     )
     check.set_defaults(func=cmd_check)
 
@@ -305,7 +313,8 @@ def build_parser() -> argparse.ArgumentParser:
     guidance.add_argument(
         "--strict-session",
         action="store_true",
-        help="treat missing or shared session ids as blocking, as check does",
+        help="require explicit, distinct '- Session:' ids on worker and verifier receipts, "
+        "and block when the worker's session also closed",
     )
     nxt = sub.add_parser(
         "next",
@@ -600,9 +609,11 @@ def cmd_grant(args: argparse.Namespace) -> None:
     with card_lock(path):
         doc = load_document(path)
         if name == "deploy" and is_granted(value):
-            rollback = section_info(doc, "Rollback")
-            if rollback is None or not has_content(rollback[1], structured=False):
-                raise CartableError("refusing deploy: write the Rollback section first")
+            rollback = rollback_problem(doc)
+            if rollback is not None:
+                raise CartableError(
+                    f"refusing deploy: write the Rollback section first ({rollback[1]})"
+                )
         doc.set_scalar(name, value, parent="permissions")
         result = value if isinstance(value, str) else ""
         block = render_receipt(
@@ -633,15 +644,19 @@ def cmd_status(args: argparse.Namespace) -> None:
         raise CartableError(f"role {args.role} cannot move a card to {args.state}")
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
+    warning = None
     with card_lock(path):
         doc = load_document(path)
         if args.state == "done":
             problems = done_problems(doc.text(), strict_session=args.strict_session)
             if problems:
                 raise CartableError("refusing done: " + "; ".join(problems))
+            warning = closing_warning(iter_receipts(doc.text()))
         doc.set_scalar("status", args.state)
         save_document(doc, path)
     print(f"{args.card_id} {args.state}")
+    if warning is not None:
+        print(f"warning: {warning}", file=sys.stderr)
 
 
 def cmd_claim(args: argparse.Namespace) -> None:
@@ -702,6 +717,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     else:
         paths = scan
     findings: list[Finding] = []
+    notes: list[Finding] = []
     for path in paths:
         try:
             text = path.read_text(encoding="utf-8")
@@ -711,20 +727,20 @@ def cmd_check(args: argparse.Namespace) -> int:
         except UnicodeDecodeError:
             findings.append(Finding(path, 1, f"{path.name} is not UTF-8"))
             continue
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         findings.extend(
-            check_text(
-                path,
-                text.replace("\r\n", "\n").replace("\r", "\n"),
-                approvers=allowed,
-                strict_session=args.strict_session,
-            )
+            check_text(path, text, approvers=allowed, strict_session=args.strict_session)
         )
+        if not args.strict_session:
+            notes.extend(closing_notes(path, text))
     selected = {path.resolve() for path in paths}
     for finding in duplicate_findings(scan):
         if finding.path.resolve() in selected:
             findings.append(finding)
     for finding in findings:
         print(finding.format(project))
+    for note in notes:
+        print(f"warning: {note.format(project)}", file=sys.stderr)
     return 1 if findings else 0
 
 

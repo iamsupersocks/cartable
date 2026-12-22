@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "3.12"
   strict-session:
-    description: "Set to 'true' to require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards."
+    description: "Set to 'true' to require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards, and fail when the worker's session also closed the card."
     required: false
     default: "false"
   verify-grants:

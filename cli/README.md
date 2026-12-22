@@ -77,7 +77,7 @@ cartable show 0001
 
 ### receipt
 
-Append a receipt in the format of the contract, section 5. `--role` is `planner`, `worker`, `verifier`, `orchestrator`, or `human`. Pass `--session <id>` to record a session or thread identifier so `status done` and `check` can reject self-verified cards where worker and verifier share the same session. State keys are `implemented`, `verified`, `published`, and `deployed`. Values are `yes`, `no`, `failed`, `unknown`, or `n/a`. Keys omitted from `--state` are written as `unknown`. Optional `merged` is written only when `--state` includes it.
+Append a receipt in the format of the contract, section 5. `--role` is `planner`, `worker`, `verifier`, `orchestrator`, or `human`. Pass `--session <id>` to record a session or thread identifier so `status done` and `check` can reject self-verified cards where worker and verifier share the same session, and warn when the worker's session also closes the card. State keys are `implemented`, `verified`, `published`, and `deployed`. Values are `yes`, `no`, `failed`, `unknown`, or `n/a`. Keys omitted from `--state` are written as `unknown`. Optional `merged` is written only when `--state` includes it.
 
 `--base` and `--result` may carry an explicit candidate: `commit:<7-64 hex>` or `artifact:<id>` (`id` is 1 to 64 of `A-Za-z0-9._-`). The legacy form `commit <sha>` still counts. `commit:aaaaaaaZ` is rejected rather than read as a shorter sha. An empty `--base` still leaves `Result` intact. One line may carry both, and a receipt may carry only `Result`. A second `Base`, `Result`, or `Contract` line in that receipt is ambiguous. `--pin-contract` writes `- Contract: <64 lowercase hex>` from the current Scope and Acceptance. The worker candidate is `Result`. The verifier candidate is `Base`, never the verifier `Result`. Strict delivery does not use `Base` when `Result` has no candidate. Prose in `Did` or `Checks` is not a candidate. `--evidence` accepts only `strict`; an empty or other value is invalid, and omitting the field keeps a legacy card. A second visible `## Scope`, `## Acceptance`, or `## Receipts` heading is ambiguous. Headings inside HTML comments do not count. A `## ` heading inside a comment can still leave two ways to read where a section starts or ends. A pin then covers both readings in full, comments included, and `verify-grants` compares both. Before v0.5.0 only the first `## ` line counted, so a comment could take a change out of sight. Such a card fails its old pins: have the worker and the verifier write new pinned receipts. `update`, `receipt`, `claim`, `release`, and `grant` refuse to write into a section when a comment makes its limits unclear.
 
@@ -177,7 +177,7 @@ cartable grant 0001 merge=8c41d07
 cartable grant 0001 implement=true
 ```
 
-`grant` refuses `deploy` (to `true` or to a sha) while the Rollback section is empty once HTML comments are removed. `check` reports the same problem when the card was edited by hand.
+`grant` refuses `deploy` (to `true` or to a sha) while the Rollback section is empty once HTML comments are removed, or while its heading is inside a comment. `check` reports the same problem when the card was edited by hand.
 
 `cartable/approvers.md` is an optional Markdown list, one name per item (`- alice`, `- bob`). `init` does not create it. When the file is absent, the human receipt says `Who: human`. When the file is present, `--by <name>` is required and a name that is not on the list is refused. That name is written into `Who`.
 
@@ -210,6 +210,8 @@ cartable status 0001 done --as orchestrator
 - the shared evidence decision does not accept (no decisive `verified=yes` after the last worker, a later `verified=failed`, explicit candidates that disagree, a malformed token such as `commit:aaaaaaaZ`, a contract pin that does not match, a strict card missing a worker Result candidate, a verifier Base candidate, or `--pin-contract`, a second visible Scope, Acceptance, or Receipts section, a second Base, Result, or Contract binding, a shared session, required delivery that is not evidenced, a malformed receipt State line, or a receipt hidden in an HTML comment);
 - the accepting verifier receipt shares a `- Session:` id with the last worker receipt (or omits `- Session:` when `--strict-session` is passed);
 - `memory` is not `written: <link>` or `not needed: <reason>`.
+
+The card still closes, with a `warning:` on stderr, when the last orchestrator receipt after the work has the same `- Session:` as the last worker receipt: the pass that did the work should not close it. The warning also appears when the two receipts have the same `Who` and at least one has no `- Session:`, because nothing then shows that a different pass closed. With `--strict-session`, a shared session is refused. If the closing pass writes no orchestrator receipt, the command cannot tell who it is. `claim` and `release` receipts are not read as closing receipts.
 
 `verified=unknown` is not a pass and not a failure. `verified=failed` is a real rejection. A grant, including `deploy: true`, does not evidence delivery. The command exits non-zero and prints the reason.
 
@@ -253,6 +255,8 @@ cartable release 0001 --owner alice
 
 Lint one card, or every card except `_template.md`. Exit status is non-zero when there is an error. Each error is `file:line: message`, suitable for CI. Pass `--strict-session` to require explicit, distinct `- Session:` lines on worker and verifier receipts for `done` cards.
 
+A `done` card closed from the session that did the work prints a `warning:` line on stderr and does not change the exit status. With `--strict-session` it is an error.
+
 ```bash
 cartable check
 cartable check 0001
@@ -266,7 +270,7 @@ Checks:
 - `permissions` and `status` exist, and `status` is a contract state;
 - receipt state keys and values are in the sets above;
 - a `done` card satisfies the `done` rules above (including distinct worker/verifier sessions);
-- `deploy` granted means the Rollback section is non-empty;
+- `deploy` granted means the Rollback section is non-empty and its heading is not inside an HTML comment;
 - two cards share an id (`0042` is not the same id as `a-0042`);
 - when `cartable/approvers.md` exists, a human receipt whose `Did` line records a grant other than `= false` has `Who` set to a name on that list, or to the historical value `human`. Without the file, `Who` is not checked.
 
@@ -379,7 +383,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0          # required when verify-grants is true
-      - uses: iamsupersocks/cartable@v0.5.0
+      - uses: iamsupersocks/cartable@v0.5.1
         with:
           root: .
           strict-session: "false" # optional: require distinct '- Session:' ids on done cards
