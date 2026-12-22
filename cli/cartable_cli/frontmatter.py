@@ -118,36 +118,28 @@ class Document:
         ``visible`` skips headings inside HTML comments. Without it, every
         ``## `` line counts, comments included.
         """
-        lines = _visible(self.lines) if visible else self.lines
+        lines = self.visible_lines() if visible else self.lines
         headings = self._headings(lines)
         ends = [index for index, _name in headings[1:]] + [len(lines)]
         return [(index, end) for (index, found), end in zip(headings, ends) if found == name]
 
-    def section_bounds(self, name: str) -> tuple[int, int]:
-        """Heading line and end of a section, for reads.
+    def visible_lines(self) -> list[str]:
+        """The lines with HTML comments blanked, line numbers unchanged."""
+        return blank_comments("\n".join(self.lines)).split("\n")
 
-        Headings inside HTML comments count only when no visible heading has
-        this name. This parser also takes a literal ``<!--`` in a code span for
-        a comment, so a heading hidden that way is still found.
-        """
-        found = self._extents(name, visible=True) or self._extents(name, visible=False)
-        if not found:
-            raise CartableError(f"section not found: {name}")
-        return found[0]
+    def section_readings(
+        self, name: str
+    ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+        """Where the section is when HTML comments are skipped, and when they are not.
 
-    def section_readings(self, name: str) -> tuple[list[tuple[int, int]], bool]:
-        """The extents the section can have, and whether there is one and it is visible.
-
-        The first heading with this name is read twice, skipping HTML comments
-        and not. The readings differ when a comment holds a ``## `` line before
-        the section or in it. Without a visible heading, all of them count.
+        The two differ when a comment holds a ``## `` line before the section or
+        in it. Each side holds the first match. Without a visible heading, the
+        second side holds every match: this parser also takes a literal ``<!--``
+        in a code span for a comment, so a hidden heading may be a real one.
         """
         visible = self._extents(name, visible=True)[:1]
         literal = self._extents(name, visible=False)
-        if not visible:
-            return literal, False
-        readings = sorted({*visible, *literal[:1]})
-        return readings, len(readings) == 1
+        return visible, literal[:1] if visible else literal
 
     def _replace(self, name: str, *, keep: bool, block: list[str]) -> None:
         """Write ``block`` into a section, or refuse. No other line may change.
@@ -173,7 +165,8 @@ class Document:
         while kept and kept[-1] == "":
             kept.pop()
         lines = [*self.lines[: heading + 1], *kept, "", *block, "", *self.lines[end:]]
-        before, after = _visible(self.lines), _visible(lines)
+        before = self.visible_lines()
+        after = blank_comments("\n".join(lines)).split("\n")
         tail = len(before) - end
         if (
             after[: heading + 1] != before[: heading + 1]
@@ -216,10 +209,6 @@ def blank_comments(text: str) -> str:
         return "".join("\n" if char == "\n" else " " for char in match.group(0))
 
     return COMMENT_RE.sub(repl, text)
-
-
-def _visible(lines: list[str]) -> list[str]:
-    return blank_comments("\n".join(lines)).split("\n")
 
 
 def split_lines(text: str) -> list[str]:

@@ -837,6 +837,41 @@ def test_two_readings_never_look_like_one(project: Path):
     assert len(pins) == 2
 
 
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (
+            "<!--\n## Scope\nAdd tests\n## Notes\n-->\n## Scope\nEdit docs\n## Notes\n",
+            "## Scope <!-- restored -->\nAdd tests\n## Notes\n"
+            "<!--\n## Scope\nEdit docs\n## Notes\n-->\n",
+        ),
+        ("## Scope <!--\nnote --> one\n", "## Scope <!-- n -->\nnote --> one\n"),
+    ],
+)
+def test_swapping_what_a_comment_hides_is_a_change(project: Path, before: str, after: str):
+    from cartable_cli.cards import contract_digest
+    from cartable_cli.frontmatter import Document
+    from cartable_cli.grants_guard import _introduced_changes, extract_grant_state
+
+    text = open_card(project).read_text(encoding="utf-8").replace("implement: false", "implement: true")
+    start, end = text.index("## Scope"), text.index("## Acceptance")
+    old, new = (text[:start] + scope + "\n" + text[end:] for scope in (before, after))
+    changes = _introduced_changes(extract_grant_state(new), [extract_grant_state(old)])
+    assert "modified Scope while grant is active" in changes
+    assert contract_digest(Document.parse(old)) != contract_digest(Document.parse(new))
+
+
+def test_a_commented_rollback_does_not_allow_a_deploy_grant(project: Path):
+    card = open_card(project)
+    text = card.read_text(encoding="utf-8")
+    start, end = text.index("## Rollback"), text.index("## Decisions")
+    text = text[:start] + "## Rollback <!--\nwrite this later\n-->\n\n" + text[end:]
+    card.write_text(text, encoding="utf-8")
+    code, _out, err = invoke(["--root", str(project), "grant", "0001", "deploy=true"])
+    assert code != 0 and "Rollback" in err
+    assert card.read_text(encoding="utf-8") == text
+
+
 def test_a_commented_heading_after_the_section_changes_no_pin(project: Path):
     from cartable_cli.cards import contract_digest
     from cartable_cli.frontmatter import Document

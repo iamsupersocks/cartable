@@ -147,7 +147,7 @@ The bridge does not follow redirects or HTTP proxy environment variables, so the
 | --- | --- | --- |
 | `--max-body-bytes` | `1048576` | Larger bodies get 413 |
 | `--max-connections` | `128` | Extra connections are closed at once, before authentication |
-| `--max-concurrency` | `8` | Extra authenticated requests being processed at the same time get 503 with `Retry-After` |
+| `--max-concurrency` | `8` | Extra authenticated POST requests being processed at the same time get 503 with `Retry-After`. A DELETE only ends a session and does not wait for a slot |
 | `--max-sessions` | `64` | `initialize` beyond this ends the least recently used session of the profile holding the most; that client gets 404 and initializes again |
 | `--session-ttl` | `3600` | Idle seconds before a session expires |
 | `--request-timeout` | `30` | Seconds allowed for each socket read, and for an idle connection |

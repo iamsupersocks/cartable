@@ -455,9 +455,8 @@ def _handle_verify_grants(arguments: dict[str, Any], config: ServerConfig) -> di
             raise ToolError("invalid_input", "'base' must be a git ref, not an option")
     if allowed_signers is None:
         allowed_signers = config.allowed_signers
-    project, _cartable = _resolve_root(arguments, config)
     report = verify_grants(
-        root=project.as_posix(),
+        layout=_resolve_root(arguments, config),
         card_id=card_id,
         base=base,
         allowed_signers=allowed_signers,

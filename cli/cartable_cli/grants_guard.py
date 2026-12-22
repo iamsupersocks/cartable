@@ -461,9 +461,14 @@ def verify_grants(
     base: str | None = None,
     allowed_signers: str | None = None,
     allow_in_repo_signers: bool = False,
+    layout: tuple[Path, Path] | None = None,
 ) -> VerifyReport:
-    """Verify cryptographic signatures on all commits introducing grants or human receipts."""
-    project, cartable = resolve_layout(root)
+    """Verify cryptographic signatures on all commits introducing grants or human receipts.
+
+    ``layout`` is an already resolved project root and board directory. It wins
+    over ``root``, which could resolve to another board of the same project.
+    """
+    project, cartable = layout if layout is not None else resolve_layout(root)
     repo_root = _git_root(project)
     cards_dir = cartable / "cards"
     if not cards_dir.is_dir():

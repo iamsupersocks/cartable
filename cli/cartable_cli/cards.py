@@ -368,31 +368,41 @@ def filename_title(path: Path) -> str:
 
 
 def section_info(doc: Document, name: str) -> tuple[int, str] | None:
-    try:
-        heading, end = doc.section_bounds(name)
-    except CartableError:
+    """Heading line and body, to tell whether a section exists and has content.
+
+    Comments are blanked over the whole card first, so one that opens on the
+    heading line does not leave its text behind as content.
+    """
+    visible, literal = doc.section_readings(name)
+    if visible:
+        lines, (heading, end) = doc.visible_lines(), visible[0]
+    elif literal:
+        lines, (heading, end) = doc.lines, literal[0]
+    else:
         return None
-    return heading, "\n".join(doc.lines[heading + 1 : end])
+    return heading, "\n".join(lines[heading + 1 : end])
 
 
 def protected_text(doc: Document, name: str) -> tuple[str, bool] | None:
     """Section text for contract pins and the grants guard, and whether it is plain.
 
-    Plain text is the section body. When an HTML comment leaves more than one
-    way to read where the section is, or hides its heading, the text is every
-    reading in full, comments included. An edit to any of them then counts, so
-    a comment cannot take a change out of sight.
+    Plain text is the section body. When an HTML comment leaves two ways to
+    read where the section is, or hides its heading, the text is each reading in
+    full, heading line and comments included, with its kind and length. An edit
+    to either then counts, and so does a swap, so a comment cannot take a change
+    out of sight.
     """
-    readings, plain = doc.section_readings(name)
-    if not readings:
+    visible, literal = doc.section_readings(name)
+    if not visible and not literal:
         return None
-    bodies = [doc.lines[heading + 1 : end] for heading, end in readings]
-    if plain:
-        return "\n".join(bodies[0]), True
-    # The line counts keep two readings apart from one that holds both texts.
-    parts = ["ambiguous section"]
-    for body in bodies:
-        parts += [f"reading of {len(body)} lines", *body]
+    if visible == literal:
+        heading, end = visible[0]
+        return "\n".join(doc.lines[heading + 1 : end]), True
+    # A plain body never holds a "## " line, so the two forms cannot collide.
+    parts = ["## more than one reading"]
+    for kind, extents in (("visible", visible), ("literal", literal)):
+        for heading, end in extents:
+            parts += [f"{kind}, {end - heading} lines", *doc.lines[heading:end]]
     return "\n".join(parts), False
 
 
