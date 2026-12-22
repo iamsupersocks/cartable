@@ -144,7 +144,7 @@ Candidates are read only from `Base` and `Result`. An explicit candidate is `com
 
 `cartable receipt --pin-contract` writes `- Contract: <64 lowercase hex>`, the SHA-256 of the Scope body, a newline, `---`, a newline, and the Acceptance body, after comments are blanked, newlines are normalised, and trailing whitespace is removed. A pin that does not match the current sections blocks in both modes. Only worker and verifier pins count.
 
-A second visible `## Scope`, `## Acceptance`, or `## Receipts` heading is ambiguous in both modes. Headings inside HTML comments do not count. A second `- Base:`, `- Result:`, or `- Contract:` line in the same receipt is ambiguous too: closure does not keep the first binding and ignore the second. One line may still carry `Base` and `Result` together, including an empty `Base`, and a receipt may still carry only `Result`.
+A second visible `## Scope`, `## Acceptance`, or `## Receipts` heading is ambiguous in both modes. Headings inside HTML comments do not count. If such a heading sits before Scope or Acceptance, or in it, a comment could move a change out of the pinned text. The pin then covers the full text of both readings, with and without the commented heading, comments included. A second `- Base:`, `- Result:`, or `- Contract:` line in the same receipt is ambiguous too: closure does not keep the first binding and ignore the second. One line may still carry `Base` and `Result` together, including an empty `Base`, and a receipt may still carry only `Result`.
 
 ```yaml
 delivery:

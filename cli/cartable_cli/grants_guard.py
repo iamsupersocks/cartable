@@ -31,7 +31,7 @@ from cartable_cli.cards import (
     matching_cards,
     parse_approvers_text,
     resolve_layout,
-    section_info,
+    protected_text,
 )
 from cartable_cli.errors import CartableError
 from cartable_cli.frontmatter import Document
@@ -102,10 +102,8 @@ def _is_shallow(repo_root: Path) -> bool:
 
 
 def _section_norm(doc: Document, name: str) -> str:
-    info = section_info(doc, name)
-    if info is None:
-        return ""
-    return info[1].strip()
+    found = protected_text(doc, name)
+    return "" if found is None else found[0].strip()
 
 
 def extract_grant_state(text: str | None) -> CardGrantState:

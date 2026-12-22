@@ -38,6 +38,7 @@ from cartable_cli.cards import (
     find_card,
     iter_card_paths,
     iter_receipts,
+    matching_cards,
     one_line,
     read_text,
     render_receipt,
@@ -294,7 +295,8 @@ def lookup_key(text: str, key: str) -> KeyLookup:
 
     ``uncertain`` is never a success. It is returned when the record cannot be
     trusted for keys: a malformed, duplicated, or misplaced Idempotency line,
-    an Idempotency line inside an HTML comment, two receipts with the same key
+    an Idempotency line inside an HTML comment, the digest of the asked key
+    anywhere else than on its own Idempotency line, two receipts with the same key
     (whichever key is asked for), a second Receipts section, an HTML comment
     that is unterminated or hides a receipt, or a receipt under the asked key
     whose content no longer matches its recorded digests. These checks catch
@@ -338,6 +340,9 @@ def lookup_key(text: str, key: str) -> KeyLookup:
     if comment_integrity_problems(text):
         uncertain = True
     if any("Receipts section" in message for _line, message in duplicate_section_problems(text)):
+        uncertain = True
+    # A damaged label or a lost dash leaves the digest behind: not a free key.
+    if text.count(wanted) != len(matches):
         uncertain = True
     if uncertain or len(matches) > 1:
         return KeyLookup("uncertain")
@@ -491,28 +496,20 @@ def lookup_payload(path: Path, key: str, *, card_id: str, shown_path: str) -> di
     return payload
 
 
-def _is_unreadable(path: Path) -> bool:
-    try:
-        Document.parse(read_text(path), path)
-    except CartableError:
-        return True
-    return False
-
-
 def _export_path(cartable: Path, card_id: str) -> Path:
-    """The card, or the one unreadable file whose name carries this id."""
+    """The card. Only if no readable card matches, the one file whose name does."""
     try:
-        return find_card(cartable, card_id)
+        matching_cards(cartable, card_id)
     except CartableError:
         named = [
             path
             for path in iter_card_paths(cartable / "cards")
             if card_id in (path.name, path.stem, card_id_from_name(path.name))
-            and _is_unreadable(path)
         ]
         if len(named) != 1:
             raise
         return named[0]
+    return find_card(cartable, card_id)
 
 
 def receipt_results(cartable: Path, card_id: str | None = None) -> dict[str, object]:

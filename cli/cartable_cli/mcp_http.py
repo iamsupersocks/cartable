@@ -466,12 +466,15 @@ class _Handler(BaseHTTPRequestHandler):
         self._refuse(400, "unsupported MCP-Protocol-Version")
         return False
 
-    def _read_body(self) -> bytes | None:
+    def _read_body(self, *, optional: bool = False) -> bytes | None:
+        """The body, or None once a refusal is sent or the client is gone."""
         if self.headers.get("Transfer-Encoding") is not None:
             self.close_connection = True
             self._refuse(411, "Content-Length required; chunked bodies are not accepted")
             return None
         raw = self._single("Content-Length")
+        if raw is None and optional:
+            return b""
         if raw is None or raw is False:
             self.close_connection = True
             self._refuse(411, "Content-Length required")
@@ -512,9 +515,11 @@ class _Handler(BaseHTTPRequestHandler):
         if not sid:
             self._refuse(400, "missing Mcp-Session-Id")
             return
+        # A DELETE needs no body. One that is sent obeys the same limits as a POST.
+        if self._read_body(optional=True) is None:
+            return
         if self.state.close_session(sid.strip(), profile):
             self.state.log(f"session closed profile={profile.name}")
-            self._discard_body()
             self._send(204)
         else:
             self._refuse(404, "unknown session")

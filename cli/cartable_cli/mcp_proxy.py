@@ -186,7 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=f"Private file holding the bearer token (default: ${TOKEN_ENV}).",
     )
-    parser.add_argument("--timeout", type=float, default=60.0, help="Seconds per HTTP request.")
+    parser.add_argument("--timeout", type=float, default=60.0, help="Seconds per network step (connect, send, one read).")
     return parser
 
 

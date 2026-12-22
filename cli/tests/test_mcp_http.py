@@ -462,6 +462,32 @@ def test_a_body_never_leaks_into_the_next_request(server, method, path, extra):
         conn.close()
 
 
+def test_delete_body_obeys_the_limits_before_closing_the_session(start_server, project):
+    server = start_server(max_body=128)
+    client = Client(server, READER_TOKEN)
+    client.initialize()
+    base = {"Authorization": f"Bearer {READER_TOKEN}", "Mcp-Session-Id": client.session}
+    for headers, body, expected in (
+        ({}, b"x" * 129, 413),
+        ({"Transfer-Encoding": "chunked"}, b"0\r\n\r\n", 411),
+        ({"Content-Length": "abc"}, b"", 400),
+    ):
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+        try:
+            conn.request("DELETE", "/mcp", body, {**base, **headers})
+            assert conn.getresponse().status == expected
+        finally:
+            conn.close()
+    assert server.state.session_count() == 1
+    conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+    try:
+        conn.request("DELETE", "/mcp", headers=base)
+        assert conn.getresponse().status == 204
+    finally:
+        conn.close()
+    assert server.state.session_count() == 0
+
+
 @pytest.mark.parametrize("where", ["card", "cards", "cartable", "dangling", "memory"])
 def test_links_that_leave_the_root_are_refused(tmp_path, where):
     inside, outside = tmp_path / "inside", tmp_path / "outside"

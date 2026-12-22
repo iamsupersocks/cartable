@@ -775,11 +775,75 @@ def test_heading_that_opens_a_long_comment_is_refused_and_loses_nothing(project:
     before = card.read_bytes()
     for scope in ("First", "Second"):
         code, _out, err = invoke(["--root", str(project), "update", "0001", "--scope", scope])
-        assert code == 1 and "close the HTML comment" in err
+        assert code == 1 and "cut an HTML comment in two" in err
     assert card.read_bytes() == before
     # A comment closed on the heading line is fine.
     card.write_text(text.replace("<!--\neditor note\n-->", "<!-- note -->", 1), encoding="utf-8")
     assert invoke(["--root", str(project), "update", "0001", "--scope", "First"])[0] == 0
+
+
+def test_a_literal_comment_marker_never_costs_a_section(project: Path):
+    card = open_card(project)
+    text = card.read_text(encoding="utf-8")
+    start, end = text.index("## Context"), text.index("## Rollback")
+    context = "## Context\n\nThe template uses `<!--` markers.\n\n"
+    rollback = text[end:].replace("## Rollback\n", "## Rollback\n\nRestore the backup.\n", 1)
+    text = text[:start] + context + rollback
+    card.write_text(text, encoding="utf-8")
+    argv = ["--root", str(project), "update", "0001", "--context", "Read docs."]
+    code, _out, err = invoke(argv)
+    assert code == 1 and "edit the card by hand" in err
+    assert card.read_text(encoding="utf-8") == text
+    code, _out, err = invoke([*argv[:4], "--rollback", "Other."])
+    assert code == 1 and "inside an HTML comment" in err
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "## Scope <!--\neditor note\n-->\nUpdate docs\n",
+        "<!--\n## Scope\nold\n## End\n-->\n## Scope\nUpdate docs\n",
+        "## Scope\nBoth\n<!--\n## Old\n-->\nUpdate docs\n",
+        "A literal `<!--` marker.\n## Scope\nUpdate docs\n",
+    ],
+)
+def test_a_comment_never_hides_a_contract_change(project: Path, scope: str):
+    """The grants guard and the pin see a Scope edit wherever a comment sits."""
+    from cartable_cli.cards import try_contract_digest
+    from cartable_cli.frontmatter import Document
+    from cartable_cli.grants_guard import _introduced_changes, extract_grant_state
+
+    text = open_card(project).read_text(encoding="utf-8").replace("implement: false", "implement: true")
+    start, end = text.index("## Scope"), text.index("## Acceptance")
+    before = text[:start] + scope + "\n" + text[end:]
+    after = before.replace("Update docs", "Replace docs")
+    changes = _introduced_changes(extract_grant_state(after), [extract_grant_state(before)])
+    assert "modified Scope while grant is active" in changes
+    pins = [try_contract_digest(Document.parse(body)) for body in (before, after)]
+    assert pins[0] is not None and pins[0] != pins[1]
+
+
+def test_two_readings_never_look_like_one(project: Path):
+    from cartable_cli.cards import contract_digest
+    from cartable_cli.frontmatter import Document
+
+    text = open_card(project).read_text(encoding="utf-8")
+    start, end = text.index("## Scope"), text.index("## Acceptance")
+    split = "## Scope <!--\nnote --> one\n## Scope\ntwo\n## Old\nx\n<!-- y -->\n## Scope\n"
+    pins = {
+        contract_digest(Document.parse(text[:start] + scope + text[end:]))
+        for scope in (split, split.replace("## Scope\ntwo", "two"))
+    }
+    assert len(pins) == 2
+
+
+def test_a_commented_heading_after_the_section_changes_no_pin(project: Path):
+    from cartable_cli.cards import contract_digest
+    from cartable_cli.frontmatter import Document
+
+    text = open_card(project).read_text(encoding="utf-8")
+    pin = contract_digest(Document.parse(text))
+    assert contract_digest(Document.parse(text + "\n<!--\n## Scope\nold\n-->\n")) == pin
 
 
 def test_export_refuses_an_ambiguous_id(project: Path):
@@ -789,6 +853,28 @@ def test_export_refuses_an_ambiguous_id(project: Path):
     second.write_text(text.replace("0002", "0001", 1), encoding="utf-8")
     code, out, err = invoke(["--root", str(project), "receipt-export", "0001"])
     assert code == 1 and out == "" and "ambiguous" in err
+    (second.parent / "0001-damaged.md").write_bytes(b"\xff\xfe")
+    code, out, err = invoke(["--root", str(project), "receipt-export", "0001"])
+    assert code == 1 and out == "" and "ambiguous" in err
+
+
+@pytest.mark.parametrize("damage", ["dash", "label", "moved"])
+def test_a_damaged_key_line_is_never_a_free_key(project: Path, damage: str):
+    card = open_card(project)
+    argv = _receipt_argv(project, "--idempotency-key", KEY)
+    assert _cli_json(argv)[0] == 0
+    text = card.read_text(encoding="utf-8")
+    line = next(row for row in text.split("\n") if row.startswith("- Idempotency:"))
+    if damage == "dash":
+        text = text.replace(line, line[2:])
+    elif damage == "label":
+        text = text.replace(line, line.replace("Idempotency", "Idempotancy"))
+    else:
+        text = text.replace(line + "\n", "").replace("## Context\n", "## Context\n" + line[2:] + "\n")
+    card.write_text(text, encoding="utf-8")
+    code, refused, _err = _cli_json(argv)
+    assert code == 3 and refused["error"] == "idempotency_uncertain"
+    assert _receipt_count(card) == 1
 
 
 @pytest.mark.parametrize("field", ["contract", "date", "key", "request", "receipt"])

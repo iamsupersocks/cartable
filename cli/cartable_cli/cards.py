@@ -375,6 +375,27 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
     return heading, "\n".join(doc.lines[heading + 1 : end])
 
 
+def protected_text(doc: Document, name: str) -> tuple[str, bool] | None:
+    """Section text for contract pins and the grants guard, and whether it is plain.
+
+    Plain text is the section body. When an HTML comment leaves more than one
+    way to read where the section is, or hides its heading, the text is every
+    reading in full, comments included. An edit to any of them then counts, so
+    a comment cannot take a change out of sight.
+    """
+    readings, plain = doc.section_readings(name)
+    if not readings:
+        return None
+    bodies = [doc.lines[heading + 1 : end] for heading, end in readings]
+    if plain:
+        return "\n".join(bodies[0]), True
+    # The line counts keep two readings apart from one that holds both texts.
+    parts = ["ambiguous section"]
+    for body in bodies:
+        parts += [f"reading of {len(body)} lines", *body]
+    return "\n".join(parts), False
+
+
 def _visible_lines(text: str) -> list[str]:
     lines = blank_comments(text).split("\n")
     if text.endswith("\n") and lines:
@@ -733,11 +754,13 @@ def _canonical_section(body: str) -> str:
 
 def contract_digest(doc: Document) -> str:
     """SHA-256 of canonical Scope, a separator, and canonical Acceptance."""
-    scope = section_info(doc, "Scope")
-    acceptance = section_info(doc, "Acceptance")
+    scope = protected_text(doc, "Scope")
+    acceptance = protected_text(doc, "Acceptance")
     if scope is None or acceptance is None:
         raise CartableError("contract pin requires Scope and Acceptance sections")
-    payload = _canonical_section(scope[1]) + "\n---\n" + _canonical_section(acceptance[1])
+    payload = "\n---\n".join(
+        _canonical_section(text) if plain else text for text, plain in (scope, acceptance)
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
