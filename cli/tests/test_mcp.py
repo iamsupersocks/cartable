@@ -50,6 +50,8 @@ def test_tool_list_annotations_filtering_and_no_grant_tool():
         "cartable_explain",
         "cartable_stats",
         "cartable_verify_grants",
+        "cartable_receipt_lookup",
+        "cartable_receipt_export",
         "cartable_init",
         "cartable_open",
         "cartable_update",
@@ -75,6 +77,8 @@ def test_tool_list_annotations_filtering_and_no_grant_tool():
         "cartable_explain",
         "cartable_stats",
         "cartable_verify_grants",
+        "cartable_receipt_lookup",
+        "cartable_receipt_export",
     }
 
     # Worker-only server hides orchestrator-only card management tools.
@@ -490,6 +494,8 @@ def test_stdio_subprocess_roundtrip(tmp_path: Path):
         "cartable_explain",
         "cartable_stats",
         "cartable_verify_grants",
+        "cartable_receipt_lookup",
+        "cartable_receipt_export",
         "cartable_init",
         "cartable_open",
         "cartable_update",
@@ -498,7 +504,7 @@ def test_stdio_subprocess_roundtrip(tmp_path: Path):
         "cartable_claim",
         "cartable_release",
     ]
-    assert len(tool_names) == 14
+    assert len(tool_names) == 16
     assert lines[2]["result"]["isError"] is False
     assert lines[3]["result"]["structuredContent"]["id"] == "0001"
     assert lines[4]["result"]["structuredContent"]["count"] == 1

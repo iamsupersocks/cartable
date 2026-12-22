@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -10,7 +11,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from cartable_cli.errors import CartableError
-from cartable_cli.frontmatter import Document
+from cartable_cli.frontmatter import COMMENT_RE, Document, blank_comments
 
 ROLES = ("planner", "worker", "verifier", "orchestrator", "human")
 STATES = (
@@ -45,7 +46,6 @@ WHO_MAY_SET = {
 SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}\Z")
 _MEMORY_RE = re.compile(r"(?s)^(?:written|not needed):\s*\S.*\Z")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _RECEIPT_HEAD = re.compile(
     r"^###\s+Receipt\s+[—–-]\s+"
     r"(planner|worker|verifier|orchestrator|human)\s+[—–-]\s+"
@@ -144,15 +144,6 @@ def slugify(title: str) -> str:
     return slug
 
 
-def blank_comments(text: str) -> str:
-    """Replace HTML comments with spaces, keeping newlines and line numbers."""
-
-    def repl(match: re.Match[str]) -> str:
-        return "".join("\n" if char == "\n" else " " for char in match.group(0))
-
-    return _COMMENT_RE.sub(repl, text)
-
-
 def has_content(body: str, *, structured: bool) -> bool:
     """True when a section has text outside comments and template placeholders."""
     for line in blank_comments(body).splitlines():
@@ -238,7 +229,10 @@ def read_text(path: Path) -> str:
 def write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_bytes(text.encode("utf-8"))
+    with open(temporary, "wb") as handle:
+        handle.write(text.encode("utf-8"))
+        handle.flush()
+        os.fsync(handle.fileno())
     temporary.replace(path)
 
 
@@ -1492,6 +1486,7 @@ def render_receipt(
     day: str,
     session: str = "",
     contract: str = "",
+    idempotency: str = "",
 ) -> str:
     # Contract section 5. The em dash is the one used in the card template.
     lines = [
@@ -1503,6 +1498,8 @@ def render_receipt(
     lines.append(f"- Base: {base}   Result: {result}")
     if contract:
         lines.append(f"- Contract: {contract}")
+    if idempotency:
+        lines.append(f"- Idempotency: {idempotency}")
     lines.extend(
         [
             f"- Did: {did}",
@@ -1590,7 +1587,7 @@ def comment_integrity_problems(text: str) -> list[tuple[int, str]]:
     """Detect unterminated HTML comments or comments hiding concrete receipts."""
     normalised = text.replace("\r\n", "\n").replace("\r", "\n")
     problems: list[tuple[int, str]] = []
-    for match in _COMMENT_RE.finditer(normalised):
+    for match in COMMENT_RE.finditer(normalised):
         inner = match.group(0)[4:-3]
         start_line = normalised.count("\n", 0, match.start()) + 1
         for offset, line in enumerate(inner.splitlines()):

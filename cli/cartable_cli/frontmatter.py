@@ -105,9 +105,11 @@ class Document:
         self._reparse()
 
     def section_bounds(self, name: str) -> tuple[int, int]:
+        """Heading line and end of a section. Headings inside HTML comments do not count."""
+        visible = blank_comments("\n".join(self.lines)).split("\n")
         heading = None
         for index in range(self.fm_end + 1, len(self.lines)):
-            match = _H2.match(self.lines[index])
+            match = _H2.match(visible[index])
             if match is None:
                 continue
             if heading is not None:
@@ -146,6 +148,16 @@ class Document:
 
 
 _H2 = re.compile(r"^##\s+(.+?)\s*$")
+COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def blank_comments(text: str) -> str:
+    """Replace HTML comments with spaces, keeping newlines and line numbers."""
+
+    def repl(match: re.Match[str]) -> str:
+        return "".join("\n" if char == "\n" else " " for char in match.group(0))
+
+    return COMMENT_RE.sub(repl, text)
 
 
 def split_lines(text: str) -> list[str]:

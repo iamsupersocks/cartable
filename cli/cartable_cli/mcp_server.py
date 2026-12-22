@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -35,7 +36,6 @@ from cartable_cli.cards import (
     STATES,
     WHO_MAY_SET,
     card_id_from_name,
-    contract_digest,
     decide_evidence,
     filename_title,
     find_card,
@@ -49,6 +49,7 @@ from cartable_cli.cards import (
     owner_name,
     parse_delivery_arg,
     parse_state_arg,
+    read_text,
     render_receipt,
     resolve_layout,
     save_document,
@@ -61,7 +62,21 @@ from cartable_cli.cards import (
 from cartable_cli.check import Finding, check_text, done_problems, duplicate_findings
 from cartable_cli.cli import open_prefix
 from cartable_cli.errors import CartableError
+from cartable_cli.frontmatter import Document
 from cartable_cli.grants_guard import verify_grants
+from cartable_cli.receipts import (
+    ReceiptRefused,
+    build_request,
+    card_lock,
+    creation_lock,
+    lookup_payload,
+    receipt_payload,
+    receipt_results,
+    record_receipt,
+    revision_of,
+    validate_key,
+    validate_revision,
+)
 from cartable_cli.stats import compute_stats
 
 SERVER_NAME = "cartable-mcp"
@@ -109,9 +124,17 @@ class ServerConfig:
         root: str | None = None,
         allow_mutations: bool = False,
         allowed_roles: frozenset[str] | None = None,
+        remote: bool = False,
+        allowed_signers: str | None = None,
     ) -> None:
         self.root = str(Path(root).expanduser().resolve()) if root else None
         self.allow_mutations = bool(allow_mutations)
+        # ``remote`` is set by network transports: clients may not name
+        # server-side files and git refs must not look like options.
+        self.remote = bool(remote)
+        self.allowed_signers = (
+            str(Path(allowed_signers).expanduser().resolve()) if allowed_signers else None
+        )
         if allowed_roles is None:
             self.allowed_roles = frozenset(AGENT_ROLES)
         else:
@@ -145,7 +168,29 @@ def _resolve_root(arguments: dict[str, Any], config: ServerConfig) -> tuple[Path
         explicit: str | None = arg_root.strip()
     else:
         explicit = config.root
-    return resolve_layout(explicit)
+    project, cartable = resolve_layout(explicit)
+    if config.remote and config.root is not None:
+        _refuse_links_outside(Path(config.root), cartable)
+    return project, cartable
+
+
+def _refuse_links_outside(root: Path, cartable: Path) -> None:
+    """Fail closed when cartable/ holds a link that leaves the pinned root.
+
+    A checkout can carry symbolic links. A remote client must not read or write
+    another directory through one, not even through a dangling link.
+    """
+    for folder in (cartable, cartable / "cards", cartable / "memory"):
+        links = [folder] if folder.is_symlink() else []
+        if folder.is_dir():
+            with os.scandir(folder) as entries:
+                links += [Path(entry.path) for entry in entries if entry.is_symlink()]
+        for link in links:
+            if not link.resolve().is_relative_to(root):
+                raise ToolError(
+                    "link_outside_root",
+                    f"{link.name} is a link that leaves the server's fixed --root; remove it",
+                )
 
 
 def _require_str(
@@ -299,7 +344,8 @@ def _handle_show(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
     include_body = _optional_bool(arguments, "include_body", False)
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    doc = load_document(path)
+    text = read_text(path)
+    doc = Document.parse(text, path)
     title = doc.value("title", default=None)
     if not isinstance(title, str) or not title.strip():
         title = filename_title(path)
@@ -325,6 +371,7 @@ def _handle_show(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
         "path": _rel_path(path, project),
         "receipt_count": len(receipts),
         "last_receipt": last_receipt,
+        "revision": revision_of(text),
     }
     if include_body:
         payload["body"] = doc.text()
@@ -398,6 +445,16 @@ def _handle_verify_grants(arguments: dict[str, Any], config: ServerConfig) -> di
     allowed_signers = (
         _require_str(arguments, "allowed_signers", required=False, allow_empty=True).strip() or None
     )
+    if config.remote:
+        if allowed_signers is not None:
+            raise ToolError(
+                "client_path_refused",
+                "remote clients cannot name server-side files; start the server with --allowed-signers",
+            )
+        if base is not None and (base.startswith("-") or any(ch.isspace() for ch in base)):
+            raise ToolError("invalid_input", "'base' must be a git ref, not an option")
+    if allowed_signers is None:
+        allowed_signers = config.allowed_signers
     project, _cartable = _resolve_root(arguments, config)
     report = verify_grants(
         root=project.as_posix(),
@@ -474,20 +531,22 @@ def _handle_open(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
     title = one_line(raw_title)
     if not title:
         raise CartableError("title must contain at least one letter or digit")
-    card_id = next_id(cards, open_prefix(raw_prefix))
-    path = cards / f"{card_id}-{slugify(title)}.md"
-    if path.exists():
-        raise CartableError(f"card file already exists: {path.name}")
-    doc = load_document(template)
-    doc.set_scalar("id", card_id)
-    doc.set_scalar("status", "draft")
-    doc.insert_top_level("title", title, after="id")
-    if raw_outcome is not None:
-        outcome = one_line(raw_outcome)
-        if not outcome:
-            raise CartableError("outcome is empty")
-        doc.set_section("Outcome", outcome)
-    save_document(doc, path)
+    prefix = open_prefix(raw_prefix)
+    with creation_lock(cards):
+        card_id = next_id(cards, prefix)
+        path = cards / f"{card_id}-{slugify(title)}.md"
+        if path.exists():
+            raise CartableError(f"card file already exists: {path.name}")
+        doc = load_document(template)
+        doc.set_scalar("id", card_id)
+        doc.set_scalar("status", "draft")
+        doc.insert_top_level("title", title, after="id")
+        if raw_outcome is not None:
+            outcome = one_line(raw_outcome)
+            if not outcome:
+                raise CartableError("outcome is empty")
+            doc.set_section("Outcome", outcome)
+        save_document(doc, path)
     return {
         "id": card_id,
         "status": "draft",
@@ -556,26 +615,27 @@ def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
 
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    doc = load_document(path)
-    updated = update_card(
-        doc,
-        title=str_fields["title"],
-        repo=str_fields["repo"],
-        base=str_fields["base"],
-        budget=str_fields["budget"],
-        memory=str_fields["memory"],
-        roles=roles,
-        outcome=str_fields["outcome"],
-        scope=str_fields["scope"],
-        acceptance=str_fields["acceptance"],
-        context=str_fields["context"],
-        rollback=str_fields["rollback"],
-        decision=str_fields["decision"],
-        evidence=str_fields["evidence"],
-        delivery=delivery,
-        day=today(),
-    )
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        updated = update_card(
+            doc,
+            title=str_fields["title"],
+            repo=str_fields["repo"],
+            base=str_fields["base"],
+            budget=str_fields["budget"],
+            memory=str_fields["memory"],
+            roles=roles,
+            outcome=str_fields["outcome"],
+            scope=str_fields["scope"],
+            acceptance=str_fields["acceptance"],
+            context=str_fields["context"],
+            rollback=str_fields["rollback"],
+            decision=str_fields["decision"],
+            evidence=str_fields["evidence"],
+            delivery=delivery,
+            day=today(),
+        )
+        save_document(doc, path)
     return {
         "card_id": str(doc.value("id", default=card_id)),
         "updated": updated,
@@ -600,6 +660,8 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
             "unknown",
             "limits",
             "pin_contract",
+            "idempotency_key",
+            "expect_revision",
         },
         "cartable_receipt",
     )
@@ -608,21 +670,18 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
     who = one_line(_require_str(arguments, "who"))
     if not who:
         raise CartableError("who is empty")
-    session = one_line(_require_str(arguments, "session", required=False, allow_empty=True))
+    session = _require_str(arguments, "session", required=False, allow_empty=True)
     state = _parse_mcp_state(arguments.get("state"))
-    base = one_line(_require_str(arguments, "base", required=False, allow_empty=True))
-    result = one_line(_require_str(arguments, "result", required=False, allow_empty=True))
-    did = one_line(_require_str(arguments, "did", required=False, allow_empty=True))
-    checks = one_line(_require_str(arguments, "checks", required=False, allow_empty=True))
-    unknown = one_line(_require_str(arguments, "unknown", required=False, allow_empty=True))
-    limits = one_line(_require_str(arguments, "limits", required=False, allow_empty=True))
+    base = _require_str(arguments, "base", required=False, allow_empty=True)
+    result = _require_str(arguments, "result", required=False, allow_empty=True)
+    did = _require_str(arguments, "did", required=False, allow_empty=True)
+    checks = _require_str(arguments, "checks", required=False, allow_empty=True)
+    unknown = _require_str(arguments, "unknown", required=False, allow_empty=True)
+    limits = _require_str(arguments, "limits", required=False, allow_empty=True)
     pin_contract = _optional_bool(arguments, "pin_contract", False)
-
-    project, cartable = _resolve_root(arguments, config)
-    path = find_card(cartable, card_id)
-    doc = load_document(path)
-    contract = contract_digest(doc) if pin_contract else ""
-    block = render_receipt(
+    key = _optional_key(arguments)
+    expect = _optional_revision(arguments)
+    request = build_request(
         role=role,
         who=who,
         session=session,
@@ -633,17 +692,60 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
         state=state,
         unknown=unknown,
         limits=limits,
-        day=today(),
-        contract=contract,
+        pin_contract=pin_contract,
     )
-    doc.append_to_section("Receipts", block)
-    save_document(doc, path)
-    return {
-        "card_id": str(doc.value("id", default=card_id)),
-        "role": role,
-        "path": _rel_path(path, project),
-        "receipt": block,
-    }
+
+    project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    written = record_receipt(
+        path,
+        request,
+        day=today(),
+        card_id=card_id,
+        key=key,
+        expect_revision=expect,
+    )
+    return receipt_payload(written, _rel_path(path, project))
+
+
+def _optional_key(arguments: dict[str, Any], *, required: bool = False) -> str | None:
+    raw = arguments.get("idempotency_key")
+    if raw is None:
+        if required:
+            raise ToolError("invalid_input", "missing required parameter 'idempotency_key'")
+        return None
+    try:
+        return validate_key(raw)
+    except CartableError as exc:
+        raise ToolError("invalid_input", str(exc)) from exc
+
+
+def _optional_revision(arguments: dict[str, Any]) -> str | None:
+    raw = arguments.get("expect_revision")
+    if raw is None:
+        return None
+    try:
+        return validate_revision(raw)
+    except CartableError as exc:
+        raise ToolError("invalid_input", str(exc)) from exc
+
+
+def _handle_receipt_lookup(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(
+        arguments, {"root", "card_id", "idempotency_key"}, "cartable_receipt_lookup"
+    )
+    card_id = _require_str(arguments, "card_id")
+    key = _optional_key(arguments, required=True)
+    project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    return lookup_payload(path, key, card_id=card_id, shown_path=_rel_path(path, project))
+
+
+def _handle_receipt_export(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "card_id"}, "cartable_receipt_export")
+    card_id = _require_str(arguments, "card_id", required=False, allow_empty=True).strip()
+    _project, cartable = _resolve_root(arguments, config)
+    return receipt_results(cartable, card_id or None)
 
 
 def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
@@ -666,13 +768,14 @@ def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
 
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    doc = load_document(path)
-    if target == "done":
-        problems = done_problems(doc.text(), strict_session=strict_session)
-        if problems:
-            raise CartableError("refusing done: " + "; ".join(problems))
-    doc.set_scalar("status", target)
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        if target == "done":
+            problems = done_problems(doc.text(), strict_session=strict_session)
+            if problems:
+                raise CartableError("refusing done: " + "; ".join(problems))
+        doc.set_scalar("status", target)
+        save_document(doc, path)
     return {
         "card_id": str(doc.value("id", default=card_id)),
         "status": target,
@@ -735,32 +838,33 @@ def _handle_claim(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
         raise CartableError("owner is empty")
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    doc = load_document(path)
-    raw_status = doc.value("status", default="")
-    status = raw_status.strip() if isinstance(raw_status, str) else ""
-    if status == "draft":
-        raise CartableError("refusing claim: a draft card cannot be claimed")
-    if status == "done":
-        raise CartableError("refusing claim: a done card cannot be claimed")
-    if status not in STATES:
-        raise CartableError(f"refusing claim: status {status!r} cannot be claimed")
-    current = owner_name(doc)
-    if current and current != name:
-        raise CartableError(f"refusing claim: card is owned by {current}")
-    if current == name and status != "ready":
-        return {
-            "card_id": str(doc.value("id", default=card_id)),
-            "owner": name,
-            "status": status,
-            "changed": False,
-            "path": _rel_path(path, project),
-        }
-    set_owner(doc, name)
-    new_status = "in_progress" if status == "ready" else status
-    if status == "ready":
-        doc.set_scalar("status", "in_progress")
-    doc.append_to_section("Receipts", _owner_receipt(name, f"claimed by {name}"))
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        raw_status = doc.value("status", default="")
+        status = raw_status.strip() if isinstance(raw_status, str) else ""
+        if status == "draft":
+            raise CartableError("refusing claim: a draft card cannot be claimed")
+        if status == "done":
+            raise CartableError("refusing claim: a done card cannot be claimed")
+        if status not in STATES:
+            raise CartableError(f"refusing claim: status {status!r} cannot be claimed")
+        current = owner_name(doc)
+        if current and current != name:
+            raise CartableError(f"refusing claim: card is owned by {current}")
+        if current == name and status != "ready":
+            return {
+                "card_id": str(doc.value("id", default=card_id)),
+                "owner": name,
+                "status": status,
+                "changed": False,
+                "path": _rel_path(path, project),
+            }
+        set_owner(doc, name)
+        new_status = "in_progress" if status == "ready" else status
+        if status == "ready":
+            doc.set_scalar("status", "in_progress")
+        doc.append_to_section("Receipts", _owner_receipt(name, f"claimed by {name}"))
+        save_document(doc, path)
     return {
         "card_id": str(doc.value("id", default=card_id)),
         "owner": name,
@@ -779,15 +883,16 @@ def _handle_release(arguments: dict[str, Any], config: ServerConfig) -> dict[str
         raise CartableError("owner is empty")
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    doc = load_document(path)
-    current = owner_name(doc)
-    if not current:
-        raise CartableError("refusing release: card has no owner")
-    if current != name:
-        raise CartableError(f"refusing release: card is owned by {current}")
-    set_owner(doc, "")
-    doc.append_to_section("Receipts", _owner_receipt(name, f"released by {name}"))
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        current = owner_name(doc)
+        if not current:
+            raise CartableError("refusing release: card has no owner")
+        if current != name:
+            raise CartableError(f"refusing release: card is owned by {current}")
+        set_owner(doc, "")
+        doc.append_to_section("Receipts", _owner_receipt(name, f"released by {name}"))
+        save_document(doc, path)
     raw_status = doc.value("status", default="")
     status = raw_status.strip() if isinstance(raw_status, str) else ""
     return {
@@ -950,6 +1055,50 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "cartable_receipt_lookup",
+        "description": (
+            "Read-only lookup of an idempotency key on one card. Returns status recorded, "
+            "not_recorded, or uncertain, plus the current revision. uncertain is never a success. "
+            "Does not write."
+        ),
+        "read_only": True,
+        "orchestrator_only": False,
+        "idempotent": True,
+        "handler": _handle_receipt_lookup,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Key passed to cartable_receipt.",
+                },
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id", "idempotency_key"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_receipt_export",
+        "description": (
+            "Read-only, shareable receipt results: role, state keys, and state values only. "
+            "No card id, title, path, date, Who, Session, Base, Result, key, or free text."
+        ),
+        "read_only": True,
+        "orchestrator_only": False,
+        "idempotent": True,
+        "handler": _handle_receipt_export,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "Optional single card id."},
+                "root": _ROOT_PROP,
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "cartable_init",
         "description": "Create cartable/cards/_template.md and cartable/memory/decisions.md if missing (requires --allow-mutations and orchestrator role).",
         "read_only": False,
@@ -1088,6 +1237,21 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                     "type": "boolean",
                     "description": "Write Contract as the SHA-256 of the current Scope and Acceptance.",
                 },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": (
+                        "Optional key, stable per card. An identical retry returns outcome "
+                        "replayed without writing; a different request with the same key "
+                        "fails with idempotency_conflict."
+                    ),
+                },
+                "expect_revision": {
+                    "type": "string",
+                    "description": (
+                        "Optional revision from cartable_show or cartable_receipt_lookup. "
+                        "A new write fails with revision_stale if the card changed."
+                    ),
+                },
                 "root": _ROOT_PROP,
             },
             "required": ["card_id", "role", "who"],
@@ -1201,6 +1365,8 @@ def run_tool(
     handler: Callable[[dict[str, Any], ServerConfig], dict[str, Any]] = spec["handler"]
     try:
         return handler(arguments, cfg)
+    except ReceiptRefused as exc:
+        raise ToolError(exc.reason, str(exc)) from exc
     except CartableError as exc:
         raise ToolError("cartable_error", str(exc)) from exc
 

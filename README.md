@@ -166,6 +166,7 @@ You don't need a server to start, and the levels are not a staircase you must cl
 Details, costs and when to move up a level: [docs/levels.md](docs/levels.md). In practice:
 
 - [MCP server (`cartable-mcp`)](docs/mcp.md): zero-dependency stdio server for Claude Code, Codex, Cursor, T3 Code and Hermes.
+- [Shared MCP server over HTTP (`cartable-mcp-http`)](docs/mcp-http.md): one authenticated backend for several clients or machines, with a stdio bridge (`cartable-mcp-proxy`) for clients that only launch local servers.
 - [Vikunja board](docs/vikunja.md): layout, agent account, grants an agent can match.
 - [GitHub Projects board](docs/github-projects.md): issue contracts, Project status field, receipts, grants, and a two-agent verification procedure.
 - [Queue with planner and isolated workers](docs/hermes.md), with an [example worker configuration](examples/workers.example.yaml).
