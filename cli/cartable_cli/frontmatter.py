@@ -104,34 +104,87 @@ class Document:
         self.lines.insert(index, f"{key}: {quote(value)}")
         self._reparse()
 
-    def section_bounds(self, name: str) -> tuple[int, int]:
-        heading = None
-        for index in range(self.fm_end + 1, len(self.lines)):
-            match = _H2.match(self.lines[index])
-            if match is None:
-                continue
-            if heading is not None:
-                return heading, index
-            if match.group(1).strip() == name:
-                heading = index
-        if heading is None:
+    def _headings(self, lines: list[str]) -> list[tuple[int, str]]:
+        found: list[tuple[int, str]] = []
+        for index in range(self.fm_end + 1, len(lines)):
+            match = _H2.match(lines[index])
+            if match is not None:
+                found.append((index, match.group(1).strip()))
+        return found
+
+    def _extents(self, name: str, *, visible: bool) -> list[tuple[int, int]]:
+        """Heading line and end of every section with this name.
+
+        ``visible`` skips headings inside HTML comments. Without it, every
+        ``## `` line counts, comments included.
+        """
+        lines = self.visible_lines() if visible else self.lines
+        headings = self._headings(lines)
+        ends = [index for index, _name in headings[1:]] + [len(lines)]
+        return [(index, end) for (index, found), end in zip(headings, ends) if found == name]
+
+    def visible_lines(self) -> list[str]:
+        """The lines with HTML comments blanked, line numbers unchanged."""
+        return blank_comments("\n".join(self.lines)).split("\n")
+
+    def section_readings(
+        self, name: str
+    ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+        """Where the section is when HTML comments are skipped, and when they are not.
+
+        The two differ when a comment holds a ``## `` line before the section or
+        in it. Each side holds the first match. Without a visible heading, the
+        second side holds every match: this parser also takes a literal ``<!--``
+        in a code span for a comment, so a hidden heading may be a real one.
+        """
+        visible = self._extents(name, visible=True)[:1]
+        literal = self._extents(name, visible=False)
+        return visible, literal[:1] if visible else literal
+
+    def _replace(self, name: str, *, keep: bool, block: list[str]) -> None:
+        """Write ``block`` into a section, or refuse. No other line may change.
+
+        Refused when a ``## `` line of the section sits inside an HTML comment,
+        because that line may be a real section, and when the write would show
+        or hide text outside the section by cutting an HTML comment in two.
+        """
+        found = self._extents(name, visible=True)
+        if not found:
+            if self._extents(name, visible=False):
+                raise CartableError(
+                    f"section {name}: its heading is inside an HTML comment; edit the card by hand"
+                )
             raise CartableError(f"section not found: {name}")
-        return heading, len(self.lines)
+        heading, end = found[0]
+        if any(heading < index < end for index, _name in self._headings(self.lines)):
+            raise CartableError(
+                f"section {name}: a '## ' heading inside it is in an HTML comment; "
+                "edit the card by hand"
+            )
+        kept = self.lines[heading + 1 : end] if keep else []
+        while kept and kept[-1] == "":
+            kept.pop()
+        lines = [*self.lines[: heading + 1], *kept, "", *block, "", *self.lines[end:]]
+        before = self.visible_lines()
+        after = blank_comments("\n".join(lines)).split("\n")
+        tail = len(before) - end
+        if (
+            after[: heading + 1] != before[: heading + 1]
+            or after[len(after) - tail :] != before[end:]
+        ):
+            raise CartableError(
+                f"section {name}: this write would cut an HTML comment in two; "
+                "close the comment inside the section or edit the card by hand"
+            )
+        self.lines = lines
+        self._reparse()
 
     def set_section(self, name: str, body: str) -> None:
-        heading, end = self.section_bounds(name)
-        body_lines = body.strip("\n").split("\n") if body.strip("\n") else []
-        self.lines[heading + 1 : end] = ["", *body_lines, ""]
-        self._reparse()
+        text = body.strip("\n")
+        self._replace(name, keep=False, block=text.split("\n") if text else [])
 
     def append_to_section(self, name: str, block: str) -> None:
-        _heading, end = self.section_bounds(name)
-        while end - 1 > _heading and self.lines[end - 1] == "":
-            del self.lines[end - 1]
-            end -= 1
-        block_lines = block.strip("\n").split("\n")
-        self.lines[end:end] = ["", *block_lines, ""]
-        self._reparse()
+        self._replace(name, keep=True, block=block.strip("\n").split("\n"))
 
     def _reparse(self) -> None:
         fresh = parse_lines(self.lines)
@@ -146,6 +199,16 @@ class Document:
 
 
 _H2 = re.compile(r"^##\s+(.+?)\s*$")
+COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def blank_comments(text: str) -> str:
+    """Replace HTML comments with spaces, keeping newlines and line numbers."""
+
+    def repl(match: re.Match[str]) -> str:
+        return "".join("\n" if char == "\n" else " " for char in match.group(0))
+
+    return COMMENT_RE.sub(repl, text)
 
 
 def split_lines(text: str) -> list[str]:

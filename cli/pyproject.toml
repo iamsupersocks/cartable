@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cartable-cli"
 version = "0.5.0"
-description = "Level-0 command line and stdio MCP server for Cartable cards, receipts, and permissions."
+description = "Level-0 command line and MCP server (stdio or Streamable HTTP) for Cartable cards, receipts, and permissions."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -15,6 +15,8 @@ dependencies = []
 [project.scripts]
 cartable = "cartable_cli.cli:main"
 cartable-mcp = "cartable_cli.mcp_server:main"
+cartable-mcp-http = "cartable_cli.mcp_http:main"
+cartable-mcp-proxy = "cartable_cli.mcp_proxy:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

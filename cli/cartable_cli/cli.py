@@ -15,7 +15,6 @@ from cartable_cli.cards import (
     STATES,
     WHO_MAY_SET,
     card_id_from_name,
-    contract_digest,
     decide_evidence,
     display_path,
     filename_title,
@@ -34,6 +33,7 @@ from cartable_cli.cards import (
     parse_delivery_arg,
     parse_grant,
     parse_state_arg,
+    read_text,
     render_receipt,
     resolve_layout,
     save_document,
@@ -47,7 +47,22 @@ from cartable_cli.cards import (
 )
 from cartable_cli.check import Finding, check_text, done_problems, duplicate_findings
 from cartable_cli.errors import CartableError
+from cartable_cli.frontmatter import Document
 from cartable_cli.grants_guard import verify_grants
+from cartable_cli.receipts import (
+    REFUSED_EXIT,
+    ReceiptRefused,
+    build_request,
+    card_lock,
+    creation_lock,
+    lookup_payload,
+    receipt_payload,
+    receipt_results,
+    record_receipt,
+    revision_of,
+    validate_key,
+    validate_revision,
+)
 from cartable_cli.stats import compute_stats, format_stats_table
 
 
@@ -178,7 +193,47 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write Contract as the SHA-256 of the current Scope and Acceptance",
     )
+    receipt.add_argument(
+        "--idempotency-key",
+        default=None,
+        help="optional key, stable per card; an identical retry replays the recorded "
+        "receipt without writing, a different request with the same key is refused",
+    )
+    receipt.add_argument(
+        "--expect-revision",
+        default=None,
+        help="optional revision from show or receipt-lookup; refuse a new write if the card changed",
+    )
+    receipt.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="print the result object (outcome written or replayed, revision) as JSON",
+    )
     receipt.set_defaults(func=cmd_receipt)
+
+    lookup = sub.add_parser(
+        "receipt-lookup",
+        parents=[common],
+        help="report whether an idempotency key is recorded on a card; does not write",
+    )
+    lookup.add_argument("card_id")
+    lookup.add_argument("--idempotency-key", required=True, help="key to look up")
+    lookup.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="output the lookup object as JSON",
+    )
+    lookup.set_defaults(func=cmd_receipt_lookup)
+
+    export = sub.add_parser(
+        "receipt-export",
+        parents=[common],
+        help="print shareable receipt results as JSON (closed values only); does not write",
+    )
+    export.add_argument("card_id", nargs="?", help="one card; default is every card")
+    export.set_defaults(func=cmd_receipt_export)
 
     grant = sub.add_parser(
         "grant",
@@ -352,27 +407,28 @@ def cmd_open(args: argparse.Namespace) -> None:
     title = one_line(args.title)
     if not title:
         raise CartableError("title must contain at least one letter or digit")
-    card_id = next_id(cards, open_prefix(args.prefix))
-    path = cards / f"{card_id}-{slugify(title)}.md"
-    if path.exists():
-        raise CartableError(f"card file already exists: {path.name}")
-    doc = load_document(template)
-    doc.set_scalar("id", card_id)
-    doc.set_scalar("status", "draft")
-    doc.insert_top_level("title", title, after="id")
-    if args.outcome is not None:
-        outcome = one_line(args.outcome)
-        if not outcome:
-            raise CartableError("outcome is empty")
-        doc.set_section("Outcome", outcome)
-    save_document(doc, path)
+    prefix = open_prefix(args.prefix)
+    with creation_lock(cards):
+        card_id = next_id(cards, prefix)
+        path = cards / f"{card_id}-{slugify(title)}.md"
+        if path.exists():
+            raise CartableError(f"card file already exists: {path.name}")
+        doc = load_document(template)
+        doc.set_scalar("id", card_id)
+        doc.set_scalar("status", "draft")
+        doc.insert_top_level("title", title, after="id")
+        if args.outcome is not None:
+            outcome = one_line(args.outcome)
+            if not outcome:
+                raise CartableError("outcome is empty")
+            doc.set_section("Outcome", outcome)
+        save_document(doc, path)
     print(display_path(path))
 
 
 def cmd_update(args: argparse.Namespace) -> None:
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    doc = load_document(path)
     roles: dict[str, str] = {}
     for key, attr in (
         ("orchestrator", "role_orchestrator"),
@@ -386,25 +442,27 @@ def cmd_update(args: argparse.Namespace) -> None:
     delivery = None
     if args.delivery is not None:
         delivery = parse_delivery_arg(args.delivery)
-    update_card(
-        doc,
-        title=args.title,
-        repo=args.repo,
-        base=args.base,
-        budget=args.budget,
-        memory=args.memory,
-        roles=roles or None,
-        outcome=args.outcome,
-        scope=args.scope,
-        acceptance=args.acceptance,
-        context=args.context,
-        rollback=args.rollback,
-        decision=args.decision,
-        evidence=args.evidence,
-        delivery=delivery,
-        day=today(),
-    )
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        update_card(
+            doc,
+            title=args.title,
+            repo=args.repo,
+            base=args.base,
+            budget=args.budget,
+            memory=args.memory,
+            roles=roles or None,
+            outcome=args.outcome,
+            scope=args.scope,
+            acceptance=args.acceptance,
+            context=args.context,
+            rollback=args.rollback,
+            decision=args.decision,
+            evidence=args.evidence,
+            delivery=delivery,
+            day=today(),
+        )
+        save_document(doc, path)
     print(display_path(path))
 
 
@@ -433,7 +491,8 @@ def cmd_list(args: argparse.Namespace) -> None:
 def cmd_show(args: argparse.Namespace) -> None:
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    doc = load_document(path)
+    text = read_text(path)
+    doc = Document.parse(text, path)
     title = doc.value("title", default=None)
     if not isinstance(title, str) or not title.strip():
         title = filename_title(path)
@@ -444,6 +503,7 @@ def cmd_show(args: argparse.Namespace) -> None:
     print(f"repo: {doc.value('repo', default='')}")
     print(f"base: {doc.value('base', default='')}")
     print(f"memory: {doc.value('memory', default='')}")
+    print(f"revision: {revision_of(text)}")
     print("permissions:")
     for grant in GRANTS:
         print(f"  {grant}: {_display(doc.value(grant, 'permissions', default=''))}")
@@ -465,55 +525,100 @@ def cmd_receipt(args: argparse.Namespace) -> None:
     if not who:
         raise CartableError("who is empty")
     state = parse_state_arg(args.state)
-    _project, cartable = resolve_layout(args.root)
-    path = find_card(cartable, args.card_id)
-    doc = load_document(path)
-    contract = contract_digest(doc) if args.pin_contract else ""
-    block = render_receipt(
+    key = validate_key(args.idempotency_key) if args.idempotency_key is not None else None
+    expect = (
+        validate_revision(args.expect_revision) if args.expect_revision is not None else None
+    )
+    request = build_request(
         role=args.role,
         who=who,
-        session=one_line(args.session),
-        base=one_line(args.base),
-        result=one_line(args.result),
-        did=one_line(args.did),
-        checks=one_line(args.checks),
+        session=args.session,
+        base=args.base,
+        result=args.result,
+        did=args.did,
+        checks=args.checks,
         state=state,
-        unknown=one_line(args.unknown),
-        limits=one_line(args.limits),
-        day=today(),
-        contract=contract,
+        unknown=args.unknown,
+        limits=args.limits,
+        pin_contract=args.pin_contract,
     )
-    doc.append_to_section("Receipts", block)
-    save_document(doc, path)
+    _project, cartable = resolve_layout(args.root)
+    path = find_card(cartable, args.card_id)
+    try:
+        written = record_receipt(
+            path,
+            request,
+            day=today(),
+            card_id=args.card_id,
+            key=key,
+            expect_revision=expect,
+        )
+    except ReceiptRefused as exc:
+        if args.as_json:
+            print(json.dumps(exc.to_payload(), indent=2, ensure_ascii=False))
+        raise
+    if args.as_json:
+        print(
+            json.dumps(
+                receipt_payload(written, display_path(path)), indent=2, ensure_ascii=False
+            )
+        )
+        return
     print(display_path(path))
+
+
+def cmd_receipt_lookup(args: argparse.Namespace) -> int:
+    key = validate_key(args.idempotency_key)
+    _project, cartable = resolve_layout(args.root)
+    path = find_card(cartable, args.card_id)
+    payload = lookup_payload(path, key, card_id=args.card_id, shown_path=display_path(path))
+    if args.as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"card_id: {payload['card_id']}")
+        print(f"status: {payload['status']}")
+        print(f"revision: {payload['revision']}")
+        if payload["status"] == "recorded":
+            print(f"role: {payload['role']}")
+            print(f"date: {payload['date']}")
+            print("receipt:")
+            print(payload["receipt"])
+    return REFUSED_EXIT if payload["status"] == "uncertain" else 0
+
+
+def cmd_receipt_export(args: argparse.Namespace) -> None:
+    _project, cartable = resolve_layout(args.root)
+    report = receipt_results(cartable, args.card_id or None)
+    print(json.dumps(report, indent=2, ensure_ascii=False))
 
 
 def cmd_grant(args: argparse.Namespace) -> None:
     name, value = parse_grant(args.grant)
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    doc = load_document(path)
     who = grant_who(cartable, args.by)
-    if name == "deploy" and is_granted(value):
-        rollback = section_info(doc, "Rollback")
-        if rollback is None or not has_content(rollback[1], structured=False):
-            raise CartableError("refusing deploy: write the Rollback section first")
-    doc.set_scalar(name, value, parent="permissions")
-    result = value if isinstance(value, str) else ""
-    block = render_receipt(
-        role="human",
-        who=who,
-        base="",
-        result=result,
-        did=grant_did(name, value),
-        checks="",
-        state=parse_state_arg(None),
-        unknown="",
-        limits="",
-        day=today(),
-    )
-    doc.append_to_section("Receipts", block)
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        if name == "deploy" and is_granted(value):
+            rollback = section_info(doc, "Rollback")
+            if rollback is None or not has_content(rollback[1], structured=False):
+                raise CartableError("refusing deploy: write the Rollback section first")
+        doc.set_scalar(name, value, parent="permissions")
+        result = value if isinstance(value, str) else ""
+        block = render_receipt(
+            role="human",
+            who=who,
+            base="",
+            result=result,
+            did=grant_did(name, value),
+            checks="",
+            state=parse_state_arg(None),
+            unknown="",
+            limits="",
+            day=today(),
+        )
+        doc.append_to_section("Receipts", block)
+        save_document(doc, path)
     print(display_path(path))
 
 
@@ -528,13 +633,14 @@ def cmd_status(args: argparse.Namespace) -> None:
         raise CartableError(f"role {args.role} cannot move a card to {args.state}")
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    doc = load_document(path)
-    if args.state == "done":
-        problems = done_problems(doc.text(), strict_session=args.strict_session)
-        if problems:
-            raise CartableError("refusing done: " + "; ".join(problems))
-    doc.set_scalar("status", args.state)
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        if args.state == "done":
+            problems = done_problems(doc.text(), strict_session=args.strict_session)
+            if problems:
+                raise CartableError("refusing done: " + "; ".join(problems))
+        doc.set_scalar("status", args.state)
+        save_document(doc, path)
     print(f"{args.card_id} {args.state}")
 
 
@@ -542,26 +648,27 @@ def cmd_claim(args: argparse.Namespace) -> None:
     name = _person(args.owner, "owner")
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    doc = load_document(path)
-    status = _status(doc)
-    if status == "draft":
-        raise CartableError("refusing claim: a draft card cannot be claimed")
-    if status == "done":
-        raise CartableError("refusing claim: a done card cannot be claimed")
-    if status not in STATES:
-        raise CartableError(f"refusing claim: status {status!r} cannot be claimed")
-    current = owner_name(doc)
-    if current and current != name:
-        raise CartableError(f"refusing claim: card is owned by {current}")
-    # Same owner again is a no-op, except a ready card still moves to in_progress.
-    if current == name and status != "ready":
-        print(display_path(path))
-        return
-    set_owner(doc, name)
-    if status == "ready":
-        doc.set_scalar("status", "in_progress")
-    doc.append_to_section("Receipts", _owner_receipt(name, f"claimed by {name}"))
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        status = _status(doc)
+        if status == "draft":
+            raise CartableError("refusing claim: a draft card cannot be claimed")
+        if status == "done":
+            raise CartableError("refusing claim: a done card cannot be claimed")
+        if status not in STATES:
+            raise CartableError(f"refusing claim: status {status!r} cannot be claimed")
+        current = owner_name(doc)
+        if current and current != name:
+            raise CartableError(f"refusing claim: card is owned by {current}")
+        # Same owner again is a no-op, except a ready card still moves to in_progress.
+        if current == name and status != "ready":
+            print(display_path(path))
+            return
+        set_owner(doc, name)
+        if status == "ready":
+            doc.set_scalar("status", "in_progress")
+        doc.append_to_section("Receipts", _owner_receipt(name, f"claimed by {name}"))
+        save_document(doc, path)
     print(display_path(path))
 
 
@@ -569,15 +676,16 @@ def cmd_release(args: argparse.Namespace) -> None:
     name = _person(args.owner, "owner")
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    doc = load_document(path)
-    current = owner_name(doc)
-    if not current:
-        raise CartableError("refusing release: card has no owner")
-    if current != name:
-        raise CartableError(f"refusing release: card is owned by {current}")
-    set_owner(doc, "")
-    doc.append_to_section("Receipts", _owner_receipt(name, f"released by {name}"))
-    save_document(doc, path)
+    with card_lock(path):
+        doc = load_document(path)
+        current = owner_name(doc)
+        if not current:
+            raise CartableError("refusing release: card has no owner")
+        if current != name:
+            raise CartableError(f"refusing release: card is owned by {current}")
+        set_owner(doc, "")
+        doc.append_to_section("Receipts", _owner_receipt(name, f"released by {name}"))
+        save_document(doc, path)
     print(display_path(path))
 
 

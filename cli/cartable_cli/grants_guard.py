@@ -31,7 +31,7 @@ from cartable_cli.cards import (
     matching_cards,
     parse_approvers_text,
     resolve_layout,
-    section_info,
+    protected_text,
 )
 from cartable_cli.errors import CartableError
 from cartable_cli.frontmatter import Document
@@ -102,10 +102,8 @@ def _is_shallow(repo_root: Path) -> bool:
 
 
 def _section_norm(doc: Document, name: str) -> str:
-    info = section_info(doc, name)
-    if info is None:
-        return ""
-    return info[1].strip()
+    found = protected_text(doc, name)
+    return "" if found is None else found[0].strip()
 
 
 def extract_grant_state(text: str | None) -> CardGrantState:
@@ -463,9 +461,14 @@ def verify_grants(
     base: str | None = None,
     allowed_signers: str | None = None,
     allow_in_repo_signers: bool = False,
+    layout: tuple[Path, Path] | None = None,
 ) -> VerifyReport:
-    """Verify cryptographic signatures on all commits introducing grants or human receipts."""
-    project, cartable = resolve_layout(root)
+    """Verify cryptographic signatures on all commits introducing grants or human receipts.
+
+    ``layout`` is an already resolved project root and board directory. It wins
+    over ``root``, which could resolve to another board of the same project.
+    """
+    project, cartable = layout if layout is not None else resolve_layout(root)
     repo_root = _git_root(project)
     cards_dir = cartable / "cards"
     if not cards_dir.is_dir():

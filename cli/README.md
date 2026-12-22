@@ -69,7 +69,7 @@ cartable list --status draft
 
 ### show
 
-Print a short frontmatter summary and the last receipt. The sample receipt inside the template comment is not a receipt.
+Print a short frontmatter summary, the card `revision` (SHA-256 of the card text as read, after CRLF and CR line endings become LF; for `receipt --expect-revision`), and the last receipt. The sample receipt inside the template comment is not a receipt.
 
 ```bash
 cartable show 0001
@@ -79,7 +79,7 @@ cartable show 0001
 
 Append a receipt in the format of the contract, section 5. `--role` is `planner`, `worker`, `verifier`, `orchestrator`, or `human`. Pass `--session <id>` to record a session or thread identifier so `status done` and `check` can reject self-verified cards where worker and verifier share the same session. State keys are `implemented`, `verified`, `published`, and `deployed`. Values are `yes`, `no`, `failed`, `unknown`, or `n/a`. Keys omitted from `--state` are written as `unknown`. Optional `merged` is written only when `--state` includes it.
 
-`--base` and `--result` may carry an explicit candidate: `commit:<7-64 hex>` or `artifact:<id>` (`id` is 1 to 64 of `A-Za-z0-9._-`). The legacy form `commit <sha>` still counts. `commit:aaaaaaaZ` is rejected rather than read as a shorter sha. An empty `--base` still leaves `Result` intact. One line may carry both, and a receipt may carry only `Result`. A second `Base`, `Result`, or `Contract` line in that receipt is ambiguous. `--pin-contract` writes `- Contract: <64 lowercase hex>` from the current Scope and Acceptance. The worker candidate is `Result`. The verifier candidate is `Base`, never the verifier `Result`. Strict delivery does not use `Base` when `Result` has no candidate. Prose in `Did` or `Checks` is not a candidate. `--evidence` accepts only `strict`; an empty or other value is invalid, and omitting the field keeps a legacy card. A second visible `## Scope`, `## Acceptance`, or `## Receipts` heading is ambiguous. Headings inside HTML comments do not count.
+`--base` and `--result` may carry an explicit candidate: `commit:<7-64 hex>` or `artifact:<id>` (`id` is 1 to 64 of `A-Za-z0-9._-`). The legacy form `commit <sha>` still counts. `commit:aaaaaaaZ` is rejected rather than read as a shorter sha. An empty `--base` still leaves `Result` intact. One line may carry both, and a receipt may carry only `Result`. A second `Base`, `Result`, or `Contract` line in that receipt is ambiguous. `--pin-contract` writes `- Contract: <64 lowercase hex>` from the current Scope and Acceptance. The worker candidate is `Result`. The verifier candidate is `Base`, never the verifier `Result`. Strict delivery does not use `Base` when `Result` has no candidate. Prose in `Did` or `Checks` is not a candidate. `--evidence` accepts only `strict`; an empty or other value is invalid, and omitting the field keeps a legacy card. A second visible `## Scope`, `## Acceptance`, or `## Receipts` heading is ambiguous. Headings inside HTML comments do not count. A `## ` heading inside a comment can still leave two ways to read where a section starts or ends. A pin then covers both readings in full, comments included, and `verify-grants` compares both. Before v0.5.0 only the first `## ` line counted, so a comment could take a change out of sight. Such a card fails its old pins: have the worker and the verifier write new pinned receipts. `update`, `receipt`, `claim`, `release`, and `grant` refuse to write into a section when a comment makes its limits unclear.
 
 ```bash
 cartable receipt 0001 --role worker --who "Harness B, model Y" \
@@ -90,6 +90,82 @@ cartable receipt 0001 --role worker --who "Harness B, model Y" \
   --state implemented=yes,verified=no,published=n/a,deployed=n/a \
   --unknown "Behaviour behind the real proxy." \
   --limits "Single instance only."
+```
+
+#### Safe retries: idempotency keys and revision checks
+
+Both options are optional. Without them, `receipt` behaves as before, except that a failed file write now exits 3 with `outcome_unknown`.
+
+- `--idempotency-key <key>` names one intended receipt on one card. The key is 1 to 128 characters from `A-Z a-z 0-9 . _ : / -` and starts with a letter or digit. Choose it before the first attempt and keep it stable for that card, for example `lane-a:card-0001:worker:attempt-1`.
+  - If no receipt on the card carries the key, the receipt is written with one extra line, `- Idempotency: key=<sha256> request=<sha256> receipt=<sha256>`. The raw key is not stored; the line holds its digest, a digest of the normalised request, and a digest of the receipt as written.
+  - If the key is already recorded and the request is the same, nothing is written and the recorded receipt is returned with `outcome: replayed`. "The same" means the same role, Who, Session, Base, Result, Did, Checks, State, Unknown, Limits, and `--pin-contract` flag after text is cleaned as it is for the card (whitespace collapsed; `###`, `<!--` and `-->` removed) and omitted state keys become `unknown`. The date is not compared, so a retry on the next day still replays. A string state on the CLI and an object state over MCP compare equal.
+  - If the key is already recorded with a different request, nothing is written and the command fails with `idempotency_conflict`.
+- `--expect-revision <hex>` takes the `revision` printed by `show`, `receipt-lookup`, or a previous `receipt --json`. The revision is the SHA-256 of the UTF-8 card text as `cartable` reads it, after CRLF and CR line endings are turned into LF. It is not a hash of the raw bytes: a change that only converts line endings keeps the same revision, and any other change to the text gives a new one. If the card changed since that read, a new write fails with `revision_stale`. A replay of an already recorded key is not affected by this check, because nothing new is written.
+- `--json` prints the result object: `card_id`, `role`, `path`, `receipt`, `outcome` (`written` or `replayed`), and `revision` (the card after the call). Without `--json` the command prints the card path, as before.
+
+Refusals exit with status 3 and write nothing. With `--json`, stdout carries `{"error": <reason>, "message": …}`.
+
+| Reason | Meaning |
+| --- | --- |
+| `idempotency_conflict` | The key already recorded a different receipt on this card. |
+| `revision_stale` | The card changed after the expected revision was read. |
+| `idempotency_uncertain` | The card cannot be trusted for keys: a malformed, duplicated, or misplaced `- Idempotency:` line, an `- Idempotency:` line inside an HTML comment, the digest of the requested key anywhere else than on its own `- Idempotency:` line, two receipts that record the same key (even when the call uses another key), a receipt under the requested key that no longer matches its recorded digest, a second `## Receipts` section, or a broken HTML comment. Fix the card record first. |
+| `outcome_unknown` | The file write raised an error. This is not a success. Run `receipt-lookup`, then retry with the same key. |
+
+Every card write from `cartable` and `cartable-mcp` on the same checkout takes an exclusive lock on the card file, opening a card takes one lock on the cards directory so two clients never pick the same id, and a keyed receipt is written in the same atomic file replace as its key line, so a restart cannot leave a key without its receipt. Two clients that send the same key at the same time produce one receipt and one replay. The guarantee covers one checkout and the tools in this package. It does not cover separate clones, which can each record the same key before a merge. It does not cover direct edits by other programs, or anything outside the card, such as a merge or a deploy that the receipt describes. Keys and revision checks need POSIX file locks; on a platform without them, a keyed or revision-checked call is refused rather than run unprotected.
+
+Before a keyed receipt is reported as `recorded` or replayed, its block is read back: the digest of its lines, ignoring blank lines and trailing spaces, must equal the `receipt` digest on its `- Idempotency:` line. Any edit to the receipt, such as `implemented=yes` changed to `implemented=failed`, another date, or another contract pin, therefore gives `uncertain` instead of a replay. One edit is not seen: if the `key` digest itself is changed, or removed with its line, nothing on the card names the original key any more. It is then `not_recorded`, and a retry writes a second receipt. These checks catch accidental drift, such as a hand edit, a merge, or a line commented out. They are not a signature: someone who edits a receipt and recomputes its digests on purpose is not detected. Receipts written without a key are not checked this way and keep their old behaviour.
+
+Example with fictional values. An agent writes a receipt, loses the reply, and resumes in a new session:
+
+```bash
+rev="$(cartable show 0001 | sed -n 's/^revision: //p')"
+
+cartable receipt 0001 --role worker --who "Harness B, model Y" \
+  --session "thread-worker-1" --result "commit:5be0e12" \
+  --state implemented=yes,verified=no \
+  --idempotency-key "lane-b:card-0001:worker:attempt-1" \
+  --expect-revision "$rev" --json
+# (reply lost; the new session kept the key and the saved $rev)
+
+cartable receipt-lookup 0001 --idempotency-key "lane-b:card-0001:worker:attempt-1"
+# status: recorded
+
+cartable receipt 0001 --role worker --who "Harness B, model Y" \
+  --session "thread-worker-1" --result "commit:5be0e12" \
+  --state implemented=yes,verified=no \
+  --idempotency-key "lane-b:card-0001:worker:attempt-1" \
+  --expect-revision "$rev" --json
+# "outcome": "replayed"; the card is unchanged, even though $rev is now stale
+```
+
+### receipt-lookup
+
+Report whether an idempotency key is recorded on one card. It never writes. `status` is `recorded` (with `role`, `date`, and the receipt), `not_recorded`, or `uncertain`. `uncertain` is not a success and exits with status 3; the other two exit 0. The current `revision` is always printed. `--json` prints the same object as the MCP tool `cartable_receipt_lookup`.
+
+```bash
+cartable receipt-lookup 0001 --idempotency-key "lane-b:card-0001:worker:attempt-1" --json
+```
+
+### receipt-export
+
+Print shareable receipt results as JSON, for one card or every card. Only closed values are copied: role names, state keys, and state values from the fixed sets above, plus `state_ok` and counts. Card ids, titles, paths, dates, `Who`, `Session`, `Base`, `Result`, candidates, keys, and every other free text are left out, including malformed values. An unreadable card appears as `{"readable": false, "receipts": []}`. The MCP tool `cartable_receipt_export` returns the same object.
+
+```json
+{
+  "schema": "cartable.receipt_results.v1",
+  "card_count": 1,
+  "receipt_count": 2,
+  "cards": [
+    {
+      "readable": true,
+      "receipts": [
+        {"role": "worker", "state": {"implemented": "yes", "verified": "no", "published": "unknown", "deployed": "unknown"}, "state_ok": true},
+        {"role": "verifier", "state": {"implemented": "yes", "verified": "yes", "published": "n/a", "deployed": "n/a"}, "state_ok": true}
+      ]
+    }
+  ]
+}
 ```
 
 ### grant
@@ -284,6 +360,8 @@ cartable next 0001 --json
 
 Installing this package also installs `cartable-mcp`, a zero-dependency stdio MCP server exposing the same card, receipt, status, claim, and check operations (`--allow-mutations` required for writes; grants stay human-only on the CLI). See [docs/mcp.md](../docs/mcp.md) for Claude Code, Codex, Cursor, T3 Code, and Hermes configuration.
 
+It also installs `cartable-mcp-http`, the same server over authenticated Streamable HTTP so several clients can share one backend, and `cartable-mcp-proxy`, a stdio bridge to it. See [docs/mcp-http.md](../docs/mcp-http.md).
+
 ## GitHub Action
 
 This repository ships a composite GitHub Action ([`action.yml`](../action.yml)) so any project can run `cartable check` — and optionally `cartable verify-grants` — on pull requests:
@@ -301,7 +379,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0          # required when verify-grants is true
-      - uses: iamsupersocks/cartable@v0.4.0
+      - uses: iamsupersocks/cartable@v0.5.0
         with:
           root: .
           strict-session: "false" # optional: require distinct '- Session:' ids on done cards

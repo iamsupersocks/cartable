@@ -50,6 +50,8 @@ def test_tool_list_annotations_filtering_and_no_grant_tool():
         "cartable_explain",
         "cartable_stats",
         "cartable_verify_grants",
+        "cartable_receipt_lookup",
+        "cartable_receipt_export",
         "cartable_init",
         "cartable_open",
         "cartable_update",
@@ -75,6 +77,8 @@ def test_tool_list_annotations_filtering_and_no_grant_tool():
         "cartable_explain",
         "cartable_stats",
         "cartable_verify_grants",
+        "cartable_receipt_lookup",
+        "cartable_receipt_export",
     }
 
     # Worker-only server hides orchestrator-only card management tools.
@@ -427,6 +431,29 @@ def test_mcp_verify_grants_tool(tmp_path: Path):
     assert "inside the repository" in payload["message"]
 
 
+def test_mcp_verify_grants_checks_the_board_it_was_pinned_to(tmp_path: Path):
+    """A clean cartable/ next to the pinned board must not vouch for it."""
+    repo = tmp_path / "repo"
+    git = ["git", "-c", "user.name=H", "-c", "user.email=h@example.com"]
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    assert _call("cartable_init", {}, mcp.ServerConfig(root=str(repo), allow_mutations=True))[0] is False
+    text = open_card(repo).read_text(encoding="utf-8")
+    board = repo / "board" / "cards"
+    board.mkdir(parents=True)
+    (board / "0001-granted.md").write_text(
+        text.replace("implement: false", "implement: true"), encoding="utf-8"
+    )
+    subprocess.run([*git, "add", "-A"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        [*git, "commit", "--no-gpg-sign", "-m", "open"], cwd=repo, check=True, capture_output=True
+    )
+    for root, ok in ((repo, True), (repo / "board", False)):
+        is_err, res = _call("cartable_verify_grants", {}, mcp.ServerConfig(root=str(root)))
+        assert not is_err, res
+        assert res["ok"] is ok
+    assert [v["path"] for v in res["violations"]] == ["board/cards/0001-granted.md"]
+
+
 def test_stdio_subprocess_roundtrip(tmp_path: Path):
     cli_root = Path(__file__).resolve().parents[1]
     env = dict(os.environ)
@@ -490,6 +517,8 @@ def test_stdio_subprocess_roundtrip(tmp_path: Path):
         "cartable_explain",
         "cartable_stats",
         "cartable_verify_grants",
+        "cartable_receipt_lookup",
+        "cartable_receipt_export",
         "cartable_init",
         "cartable_open",
         "cartable_update",
@@ -498,7 +527,7 @@ def test_stdio_subprocess_roundtrip(tmp_path: Path):
         "cartable_claim",
         "cartable_release",
     ]
-    assert len(tool_names) == 14
+    assert len(tool_names) == 16
     assert lines[2]["result"]["isError"] is False
     assert lines[3]["result"]["structuredContent"]["id"] == "0001"
     assert lines[4]["result"]["structuredContent"]["count"] == 1
