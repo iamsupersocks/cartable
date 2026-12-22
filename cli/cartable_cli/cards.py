@@ -78,8 +78,9 @@ _LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|([0-9]{1,9})[.)])(?: {1,4}(?=[^ ])| (?
 _RULE = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
 _UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)$")
 _ATX = re.compile(r"^ {0,3}#{1,6}(?: |$)")
-_TASK = re.compile(r"\[[ xX]\]")
-_TABLE = re.compile(r"^ {0,3}\|? *:?-+:? *(?:\| *:?-+:? *)*\|?$")
+_TASK = re.compile(r"\s*(?:[-*+]|[0-9]+[.)])\s+\[[ xX]\]\s+")
+_TABLE = re.compile(r"^ {0,3}(?:\| *)?:?-+:? *(?:\| *:?-+:? *)*\|?$")
+_FOOTNOTE = re.compile(r"^ {0,3}\[\^[^\] ]+\]: *")
 _COMMENT_BLOCK = re.compile(r"^ {0,3}<!--")
 _LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
 _GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
@@ -397,16 +398,16 @@ def _commented_lines(lines: list[str]) -> set[int]:
     """Lines that Markdown puts inside an HTML comment, first line excluded.
 
     This follows the block rules of GitHub's Markdown for what decides it: quotes,
-    list items, paragraphs, tables, fenced code and comments. A comment starts on a
-    line that begins with ``<!--``, and ends with ``-->`` or with the quote or list
-    item it is in. A marker in a paragraph, a code span or a code block hides nothing.
+    list items, footnotes, paragraphs, tables, fenced code and comments. A comment
+    starts on a line that begins with ``<!--``, and ends with ``-->`` or with the
+    quote, list item or footnote it is in. A marker in a paragraph, a code span or a code block hides nothing.
     """
 
     def cells(row: str) -> int:
         return len(re.findall(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", row.strip()))) + 1
 
     hidden: set[int] = set()
-    outer: list[int] = []  # open containers: width of a list item, 0 for a quote
+    outer: list[int] = []  # open containers: width of a list item, 0 for a quote, -4 for a footnote
     leaf = ""  # what is open inside: "text", "table", the fence, "<!--", or nothing
     before: str | None = None  # last line of the paragraph, None once it cannot head a table
     bare = False  # the open list item has nothing in it yet
@@ -415,10 +416,10 @@ def _commented_lines(lines: list[str]) -> set[int]:
         depth = 0
         for width in outer:
             quote = None if width else _QUOTE.match(text)
-            if width and text.startswith(" " * width):
-                text = text[width:]
+            if width and text.startswith(" " * abs(width)):
+                text = text[abs(width) :]
             elif width and not text.strip(" "):
-                if bare and depth == len(outer) - 1:
+                if line.rstrip("\r") if width < 0 else bare and depth == len(outer) - 1:
                     break
             elif quote:
                 text = text[quote.end() :]
@@ -441,19 +442,20 @@ def _commented_lines(lines: list[str]) -> set[int]:
         opened: list[int] = []
         while True:
             quote = _QUOTE.match(text)
+            note = _FOOTNOTE.match(text)
             item = None if quote or _RULE.match(text) else _LIST_ITEM.match(text)
             if item and follows and inside and not opened:
                 # Only "1." and an item with text may interrupt a paragraph.
                 if item.end() == len(text) or item.group(1) not in (None, "1"):
                     item = None
-            if quote:
-                opened.append(0)
-                text = text[quote.end() :]
+            if quote or note:
+                opened.append(0 if quote else -4)
+                text = text[(quote or note).end() :]
             elif item:
                 bare = item.end() == len(text)
                 opened.append(item.end() + bare)
                 text = text[item.end() :]
-                if _TASK.fullmatch(text) and line.rstrip("\r").endswith((" ", "\t")):
+                if _TASK.fullmatch(line.rstrip("\r")):
                     bare, text = True, ""
             else:
                 break

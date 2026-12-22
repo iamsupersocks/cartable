@@ -241,6 +241,8 @@ def test_a_visible_rollback_counts_however_its_heading_is_written(project: Path,
         "1. step\n\n| a | b |\n| - | - |\n2. ```html\n   <!-- old template\n   ```",
         "a | b\n--- | ---\n1 | 2\n    <!-- code\ntext\n2. ```\n   ```",
         "- \n    \n  <!--",
+        "- step.[^1]\n[^1]: a note\n\n    <!--",
+        "- 1. [ ] \ntext\n  <!--",
     ],
 )
 def test_a_marker_that_hides_nothing_does_not_cost_the_rollback(project: Path, before: str):
@@ -267,6 +269,8 @@ def test_a_marker_that_hides_nothing_does_not_cost_the_rollback(project: Path, b
         "> <!--\n\n<!--",
         "\uff11. not a list\n   <!--",
         "- [ ] \n\n  <!--",
+        "- Save a snapshot.[^1]\n[^1]: Keep it for a day.\n\n  <!-- superseded",
+        "text\n      ---\n2. more\n   <!--",
         "a | b\n--- |\n--- | ---\n2. text\n\n   <!--",
         "1. step\n\n| a | b |\n| - | - |\n2. ```sh\n   systemctl restart app\n   ```\n\n<!--",
     ],
