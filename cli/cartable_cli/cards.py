@@ -73,10 +73,12 @@ _GRANT_ANY = re.compile(
     r"^Grants `([a-z]+)`(?: for commit [0-9a-fA-F]{7,64}| = (?:true|false))\.?$"
 )
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-_COMMENT_BLOCK = re.compile(r"^ {0,3}<!--")
-_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?=\S)| (?= )|$)")
+_QUOTE = re.compile(r"^ {0,3}> ?")
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?: {1,4}(?=\S)| (?= )|$)")
 _RULE = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
-_NOT_PROSE = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|>|<!--|([-*_])(?: *\1){2,}$)")
+_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)$")
+_ATX = re.compile(r"^ {0,3}#{1,6}(?: |$)")
+_COMMENT_BLOCK = re.compile(r"^ {0,3}<!--")
 _LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
 _GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
 _GRANT_TRUE = re.compile(r"^Grants `([a-z]+)` = true\.?$")
@@ -116,6 +118,7 @@ class Receipt:
     result: str = ""
     contract: str | None = None
     binding_errors: list[tuple[int, str]] = field(default_factory=list)
+    owner_only: bool = False
 
 
 def today() -> str:
@@ -388,50 +391,77 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
     return heading, "\n".join(lines[heading + 1 : end])
 
 
-def _in_comment_block(lines: list[str], index: int) -> bool:
-    """Whether Markdown hides this heading in an HTML comment.
+def _commented_lines(lines: list[str]) -> set[int]:
+    """Lines that Markdown puts inside an HTML comment, first line excluded.
 
-    The heading starts at the margin, so it ends any list item: only a comment
-    that opens outside a list, on a line that starts with ``<!--``, can hold it. A
-    marker in a paragraph, a code span or a code block hides nothing.
+    This follows the block rules of CommonMark for what decides it: quotes, list
+    items, paragraphs, fenced code and comments. A comment starts on a line that
+    begins with ``<!--``, and ends with ``-->`` or with the quote or list item it
+    is in. A marker in a paragraph, a code span or a code block hides nothing.
     """
-    block = ""  # the open fence, or "<!--"
-    item = 0  # content column of the open list item, 0 outside a list
-    empty = False  # the line before opened an item and wrote nothing in it
-    prose = False  # the line before is text that this line may continue
-    for line in lines[: index + 1]:
-        text = line.expandtabs(4).rstrip()
-        if block == "<!--":
-            block = "" if "-->" in text else block
+    hidden: set[int] = set()
+    outer: list[int] = []  # open containers: width of a list item, 0 for a quote
+    leaf = ""  # what is open inside: "text", the fence, "<!--", or nothing
+    bare = False  # the line before opened a list item and wrote nothing in it
+    for index, line in enumerate(lines):
+        text = line.expandtabs(4).rstrip(" \r")
+        depth = 0
+        for width in outer:
+            quote = None if width else _QUOTE.match(text)
+            if width and not text:
+                if bare and depth == len(outer) - 1:
+                    break
+            elif width and text.startswith(" " * width):
+                text = text[width:]
+            elif quote:
+                text = text[quote.end() :]
+            else:
+                break
+            depth += 1
+        bare = False
+        inside = depth == len(outer)
+        if inside and leaf == "<!--":
+            hidden.add(index)
+            leaf = "" if "-->" in text else leaf
             continue
-        mark = _FENCE.match(text)
-        if block:
-            if mark and mark.group(1).startswith(block) and not mark.group(2).strip():
-                block = ""
+        fence = _FENCE.match(text)
+        if inside and leaf not in ("", "text"):
+            if fence and fence.group(1).startswith(leaf) and not fence.group(2).strip():
+                leaf = ""
             continue
-        fence = mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2))
-        if not text:
-            item = 0 if empty else item
-            empty = prose = False
+        follows = leaf == "text"  # this line may continue a paragraph
+        opened: list[int] = []
+        while True:
+            quote = _QUOTE.match(text)
+            item = None if quote or _RULE.match(text) else _LIST_ITEM.match(text)
+            if item and follows and inside and not opened:
+                # Only "1." and an item with text may interrupt a paragraph.
+                if item.end() == len(text) or item.group(1) not in (None, "1"):
+                    item = None
+            if quote:
+                opened.append(0)
+                text = text[quote.end() :]
+            elif item:
+                bare = item.end() == len(text)
+                opened.append(item.end() + bare)
+                text = text[item.end() :]
+            else:
+                break
+        fence = _FENCE.match(text)
+        if fence and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
+            leaf = fence.group(1)
+        elif _COMMENT_BLOCK.match(text):
+            leaf = "" if "-->" in text else "<!--"
+        elif not text or _ATX.match(text) or _RULE.match(text):
+            leaf = ""
+        elif follows and not opened:
+            if inside and _UNDERLINE.match(text):
+                leaf = ""
             continue
-        if item and len(text) - len(text.lstrip()) >= item:
-            empty, prose = False, True
-            continue
-        found = None if _RULE.match(text) else _LIST_ITEM.match(text)
-        if found and not (prose and not item and found.end() == len(text)):
-            empty = found.end() == len(text)
-            item, prose = found.end() + empty, not empty
-            continue
-        plain = not fence and not _NOT_PROSE.match(text)
-        if item and prose and plain:
-            continue
-        prose = plain and (prose or not text.startswith("    "))
-        item, empty = 0, False
-        if fence:
-            block = mark.group(1)
-        elif _COMMENT_BLOCK.match(text) and "-->" not in text:
-            block = "<!--"
-    return block == "<!--"
+        else:
+            leaf = "" if text.startswith("    ") else "text"
+        outer[depth:] = opened
+    return hidden
 
 
 def rollback_problem(doc: Document) -> tuple[int, str] | None:
@@ -443,10 +473,18 @@ def rollback_problem(doc: Document) -> tuple[int, str] | None:
     found = section_info(doc, "Rollback")
     if found is None:
         return 0, "the Rollback section is empty"
-    if _in_comment_block(doc.lines, found[0]):
-        return found[0], "the Rollback heading is inside an HTML comment"
     if not has_content(found[1], structured=False):
         return found[0], "the Rollback section is empty"
+    hidden = _commented_lines(doc.lines)
+    if found[0] in hidden:
+        # A comment before it can make the first match the wrong one.
+        shown = [(index, name) for index, name in doc.headings() if index not in hidden]
+        ends = [index for index, _name in shown[1:]] + [len(doc.lines)]
+        for (index, name), end in zip(shown, ends):
+            body = "\n".join(doc.lines[index + 1 : end])
+            if name == "Rollback" and has_content(body, structured=False):
+                return None
+        return found[0], "the Rollback heading is inside an HTML comment"
     return None
 
 
@@ -561,9 +599,31 @@ def iter_receipts(text: str) -> list[Receipt]:
                 result=result,
                 contract=contract,
                 binding_errors=binding_errors,
+                owner_only=_names_owner_only(lines[start:end], role, who, day),
             )
         )
     return receipts
+
+
+def _names_owner_only(lines: list[str], role: str, who: str, day: str) -> bool:
+    """Whether a receipt is exactly what ``claim`` or ``release`` writes."""
+    written = [line.rstrip() for line in lines if line.strip()]
+    for verb in ("claimed", "released"):
+        text = render_receipt(
+            role="orchestrator",
+            who=who,
+            base="",
+            result="",
+            did=f"{verb} by {who}",
+            checks="",
+            state=parse_state_arg(None),
+            unknown="",
+            limits="",
+            day=day,
+        )
+        if role == "orchestrator" and written == [line.rstrip() for line in text.split("\n")]:
+            return True
+    return False
 
 
 def _parse_who_did(
@@ -949,20 +1009,14 @@ def _closing_receipts(receipts: list[Receipt]) -> tuple[Receipt, Receipt] | None
     """The last worker receipt and the last orchestrator receipt after it.
 
     ``claim`` and ``release`` also write orchestrator receipts. They only name
-    the owner, so they say nothing about who closes. Those never have a session,
-    and their text is exactly ``claimed by <Who>`` or ``released by <Who>``.
+    the owner, so they say nothing about who closes.
     """
     last_index = last_worker_index(receipts)
     if last_index < 0:
         return None
     for receipt in reversed(receipts[last_index + 1 :]):
-        if receipt.role != "orchestrator":
-            continue
-        who = receipt.who.strip()
-        dids = [did.strip() for did in receipt.dids]
-        if not receipt.session.strip() and dids in ([f"claimed by {who}"], [f"released by {who}"]):
-            continue
-        return receipts[last_index], receipt
+        if receipt.role == "orchestrator" and not receipt.owner_only:
+            return receipts[last_index], receipt
     return None
 
 

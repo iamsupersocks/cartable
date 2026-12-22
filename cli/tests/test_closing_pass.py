@@ -134,6 +134,14 @@ def test_a_closing_receipt_that_reads_like_a_release_still_counts(project: Path,
     assert _close(project, "--strict-session") == (0, "0001 done\n", "")
 
 
+def test_a_closing_receipt_with_checks_is_not_an_ownership_receipt(project: Path):
+    _card(project, (A, "thread-1"), None)
+    argv = ("receipt", "0001", "--role", "orchestrator", "--who", A, "--did", f"released by {A}")
+    assert _run(project, *argv, "--checks", "smoke test passed")[0] == 0
+    code, _out, err = _close(project)
+    assert code == 0 and "warning:" in err
+
+
 def test_the_mcp_server_gives_the_same_warning(project: Path):
     _card(project, (A, "thread-1"), (A, "thread-1"))
     config = mcp.ServerConfig(root=str(project), allow_mutations=True)
@@ -213,6 +221,8 @@ def test_a_visible_rollback_next_to_a_commented_one_still_allows_a_deploy(projec
         "1. - ~~~\n     <!--",
         "* \n  <!--",
         "text\n\n    code\n-\n  <!--",
+        "- ```sh\n  run\n  ```\nNotes:\n\n  ```html\n<!--\n  ```",
+        "<!--\n## Rollback\n\nOld plan.\n-->\n\nThe template uses `<!--` markers.",
     ],
 )
 def test_a_marker_that_hides_nothing_does_not_cost_the_rollback(project: Path, before: str):
@@ -235,6 +245,8 @@ def test_a_marker_that_hides_nothing_does_not_cost_the_rollback(project: Path, b
         "* * *\n  <!--",
         "-\n\n  <!--",
         "text\n1)\n  <!--",
+        "- ```sh\n  run\n  ```\nNotes:\n\n  <!--",
+        "> <!--\n\n<!--",
     ],
 )
 def test_a_comment_left_open_hides_the_rollback(project: Path, before: str):
