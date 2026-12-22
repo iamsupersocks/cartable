@@ -514,6 +514,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if self.state.close_session(sid.strip(), profile):
             self.state.log(f"session closed profile={profile.name}")
+            self._discard_body()
             self._send(204)
         else:
             self._refuse(404, "unknown session")

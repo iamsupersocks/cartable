@@ -119,7 +119,7 @@ command = "cartable-mcp-proxy"
 args = ["--url", "http://127.0.0.1:8765/mcp", "--token-file", "~/.config/cartable/worker-token"]
 ```
 
-The bridge does not follow redirects or HTTP proxy environment variables, so the token goes only to the configured URL. `--timeout` (default 60 seconds) bounds each request.
+The bridge does not follow redirects or HTTP proxy environment variables, so the token goes only to the configured URL. `--timeout` (default 60 seconds) bounds each network step (connect, send, one read), not the whole request.
 
 ## Protocol details
 

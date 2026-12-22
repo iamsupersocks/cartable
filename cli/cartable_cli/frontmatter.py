@@ -105,7 +105,12 @@ class Document:
         self._reparse()
 
     def section_bounds(self, name: str) -> tuple[int, int]:
-        """Heading line and end of a section. Headings inside HTML comments do not count."""
+        """Heading line and end of a section. Headings inside HTML comments do not count.
+
+        A heading whose own line opens a comment that closes further down is
+        refused: replacing the text below it would break the comment and hide
+        or delete the sections that follow.
+        """
         visible = blank_comments("\n".join(self.lines)).split("\n")
         heading = None
         for index in range(self.fm_end + 1, len(self.lines)):
@@ -115,6 +120,10 @@ class Document:
             if heading is not None:
                 return heading, index
             if match.group(1).strip() == name:
+                if "<!--" in COMMENT_RE.sub("", self.lines[index]):
+                    raise CartableError(
+                        f"section {name}: close the HTML comment on the heading line"
+                    )
                 heading = index
         if heading is None:
             raise CartableError(f"section not found: {name}")

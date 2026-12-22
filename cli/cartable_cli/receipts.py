@@ -491,6 +491,14 @@ def lookup_payload(path: Path, key: str, *, card_id: str, shown_path: str) -> di
     return payload
 
 
+def _is_unreadable(path: Path) -> bool:
+    try:
+        Document.parse(read_text(path), path)
+    except CartableError:
+        return True
+    return False
+
+
 def _export_path(cartable: Path, card_id: str) -> Path:
     """The card, or the one unreadable file whose name carries this id."""
     try:
@@ -500,6 +508,7 @@ def _export_path(cartable: Path, card_id: str) -> Path:
             path
             for path in iter_card_paths(cartable / "cards")
             if card_id in (path.name, path.stem, card_id_from_name(path.name))
+            and _is_unreadable(path)
         ]
         if len(named) != 1:
             raise

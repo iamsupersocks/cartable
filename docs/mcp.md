@@ -34,7 +34,7 @@ To let several clients share one running backend by URL, use `cartable-mcp-http`
 | Tool | Mode | Purpose |
 | --- | --- | --- |
 | `cartable_list` | read-only | List cards (`id`, `status`, `owner`, `title`, `path`), optional `status` filter |
-| `cartable_show` | read-only | Structured card summary, permissions, last receipt, `revision` (SHA-256 of the card file), and optional full `body` |
+| `cartable_show` | read-only | Structured card summary, permissions, last receipt, `revision` (SHA-256 of the card text, after CRLF and CR become LF), and optional full `body` |
 | `cartable_check` | read-only | Lint one card or all cards (`ok`, `findings` with `path`, `line`, `message`, optional `strict_session`) |
 | `cartable_next` | read-only | Next step for one card. Same object as `cartable_explain`. Does not run the step. |
 | `cartable_explain` | read-only | Same ordered object as `cartable_next`: `id`, `status`, `reason`, `owner_role`, `next`, `limitations`, `evidence`. No prose, names, or paths. |

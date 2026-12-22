@@ -767,6 +767,30 @@ def test_commented_headings_never_receive_a_write(project: Path):
     assert "Visible outcome" in after.split("-->", 1)[1]
 
 
+def test_heading_that_opens_a_long_comment_is_refused_and_loses_nothing(project: Path):
+    card = open_card(project)
+    text = card.read_text(encoding="utf-8")
+    text = text.replace("## Scope\n", "## Scope <!--\neditor note\n-->\n", 1)
+    card.write_text(text, encoding="utf-8")
+    before = card.read_bytes()
+    for scope in ("First", "Second"):
+        code, _out, err = invoke(["--root", str(project), "update", "0001", "--scope", scope])
+        assert code == 1 and "close the HTML comment" in err
+    assert card.read_bytes() == before
+    # A comment closed on the heading line is fine.
+    card.write_text(text.replace("<!--\neditor note\n-->", "<!-- note -->", 1), encoding="utf-8")
+    assert invoke(["--root", str(project), "update", "0001", "--scope", "First"])[0] == 0
+
+
+def test_export_refuses_an_ambiguous_id(project: Path):
+    open_card(project, title="First")
+    second = open_card(project, title="Second")
+    text = second.read_text(encoding="utf-8")
+    second.write_text(text.replace("0002", "0001", 1), encoding="utf-8")
+    code, out, err = invoke(["--root", str(project), "receipt-export", "0001"])
+    assert code == 1 and out == "" and "ambiguous" in err
+
+
 @pytest.mark.parametrize("field", ["contract", "date", "key", "request", "receipt"])
 def test_one_changed_character_in_a_keyed_receipt_is_uncertain(project: Path, field: str):
     card = open_card(project)

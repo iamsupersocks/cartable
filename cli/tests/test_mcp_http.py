@@ -440,6 +440,28 @@ def test_delete_checks_expiry_and_protocol_version(start_server, project):
     assert _request(srv, "DELETE", token=READER_TOKEN, session=client.session)[0] == 404
 
 
+@pytest.mark.parametrize("method", ["GET", "POST", "DELETE", "PUT", "HEAD"])
+@pytest.mark.parametrize("path", ["/mcp", "/other"])
+@pytest.mark.parametrize("extra", [{}, {"MCP-Protocol-Version": "1"}, {"Accept": "text/html"}])
+def test_a_body_never_leaks_into_the_next_request(server, method, path, extra):
+    client = Client(server, READER_TOKEN)
+    client.initialize()
+    headers = {"Authorization": f"Bearer {READER_TOKEN}", "Content-Type": "application/json"}
+    conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+    try:
+        conn.request(
+            method, path, b"{}", {**headers, "Mcp-Session-Id": client.session, **extra}
+        )
+        first = conn.getresponse()
+        first.read()
+        if first.will_close:
+            return
+        conn.request("POST", "/mcp", b'{"jsonrpc":"2.0","id":1,"method":"initialize"}', headers)
+        assert conn.getresponse().status == 200
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize("where", ["card", "cards", "cartable", "dangling", "memory"])
 def test_links_that_leave_the_root_are_refused(tmp_path, where):
     inside, outside = tmp_path / "inside", tmp_path / "outside"
