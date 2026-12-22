@@ -293,6 +293,13 @@ def test_extra_allowed_host_for_a_tls_terminator(start_server, project):
     assert status == 200
 
 
+def test_the_bound_address_is_always_an_allowed_host():
+    names = ["127.0.0.1:1", "localhost:1", "[::1]:1"]
+    assert mcp_http.default_allowed_hosts("127.0.0.2", 1) == ["127.0.0.2:1", *names]
+    assert set(mcp_http.default_allowed_hosts("::1", 1)) == set(names)
+    assert mcp_http.default_allowed_hosts("192.0.2.1", 1) == ["192.0.2.1:1"]
+
+
 def test_origin_header_is_validated(server):
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
     status, _h, body = _request(

@@ -677,12 +677,10 @@ def _host_literal(host: str) -> str:
 
 
 def default_allowed_hosts(bind_host: str, port: int) -> list[str]:
-    hosts = []
+    shown = f"[{bind_host}]" if ":" in bind_host else bind_host
+    hosts = [f"{shown}:{port}"]
     if is_loopback(bind_host):
         hosts += [f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"]
-    else:
-        shown = f"[{bind_host}]" if ":" in bind_host else bind_host
-        hosts.append(f"{shown}:{port}")
     return hosts
 
 

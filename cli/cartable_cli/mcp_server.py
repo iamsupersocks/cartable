@@ -374,7 +374,7 @@ def _handle_show(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
         "revision": revision_of(text),
     }
     if include_body:
-        payload["body"] = doc.text()
+        payload["body"] = text
     return payload
 
 

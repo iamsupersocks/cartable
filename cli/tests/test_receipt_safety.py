@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -879,6 +880,15 @@ def test_a_commented_heading_after_the_section_changes_no_pin(project: Path):
     text = open_card(project).read_text(encoding="utf-8")
     pin = contract_digest(Document.parse(text))
     assert contract_digest(Document.parse(text + "\n<!--\n## Scope\nold\n-->\n")) == pin
+
+
+@pytest.mark.parametrize("ending", ["\n", ""])
+def test_the_shown_body_hashes_to_its_revision(project: Path, ending: str):
+    card = open_card(project)
+    card.write_text(card.read_text(encoding="utf-8").rstrip("\n") + ending, encoding="utf-8")
+    is_error, shown = _call("cartable_show", {"card_id": "0001", "include_body": True}, _rw(project))
+    assert is_error is False
+    assert hashlib.sha256(shown["body"].encode("utf-8")).hexdigest() == shown["revision"]
 
 
 def test_export_refuses_an_ambiguous_id(project: Path):

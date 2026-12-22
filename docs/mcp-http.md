@@ -168,6 +168,7 @@ Clients then use `http://127.0.0.1:8765/mcp` as if the server were local.
 
 ```bash
 cartable-mcp-http --root /path/to/project --profiles ~/.config/cartable/profiles.json \
+  --allow-mutations --allowed-roles worker,verifier \
   --allowed-host cartable.example.internal
 ```
 
