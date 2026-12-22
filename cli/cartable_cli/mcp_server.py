@@ -36,6 +36,7 @@ from cartable_cli.cards import (
     STATES,
     WHO_MAY_SET,
     card_id_from_name,
+    closing_warning,
     decide_evidence,
     filename_title,
     find_card,
@@ -59,7 +60,13 @@ from cartable_cli.cards import (
     today,
     update_card,
 )
-from cartable_cli.check import Finding, check_text, done_problems, duplicate_findings
+from cartable_cli.check import (
+    Finding,
+    check_text,
+    closing_notes,
+    done_problems,
+    duplicate_findings,
+)
 from cartable_cli.cli import open_prefix
 from cartable_cli.errors import CartableError
 from cartable_cli.frontmatter import Document
@@ -391,6 +398,7 @@ def _handle_check(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
     scan = iter_card_paths(cards_dir)
     paths = matching_cards(cartable, card_id) if card_id else scan
     findings: list[Finding] = []
+    notes: list[Finding] = []
     for path in paths:
         try:
             text = path.read_text(encoding="utf-8")
@@ -400,31 +408,31 @@ def _handle_check(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
         except UnicodeDecodeError:
             findings.append(Finding(path, 1, f"{path.name} is not UTF-8"))
             continue
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         findings.extend(
-            check_text(
-                path,
-                text.replace("\r\n", "\n").replace("\r", "\n"),
-                approvers=allowed,
-                strict_session=strict_session,
-            )
+            check_text(path, text, approvers=allowed, strict_session=strict_session)
         )
+        if not strict_session:
+            notes.extend(closing_notes(path, text))
     selected = {path.resolve() for path in paths}
     for finding in duplicate_findings(scan):
         if finding.path.resolve() in selected:
             findings.append(finding)
-    formatted = [
-        {
-            "path": _rel_path(f.path, project),
-            "line": f.line,
-            "message": f.message,
-        }
-        for f in findings
-    ]
-    return {
-        "ok": len(formatted) == 0,
-        "finding_count": len(formatted),
-        "findings": formatted,
+
+    def shown(items: list[Finding]) -> list[dict[str, Any]]:
+        return [
+            {"path": _rel_path(f.path, project), "line": f.line, "message": f.message}
+            for f in items
+        ]
+
+    payload: dict[str, Any] = {
+        "ok": not findings,
+        "finding_count": len(findings),
+        "findings": shown(findings),
     }
+    if notes:
+        payload["warnings"] = shown(notes)
+    return payload
 
 
 def _handle_stats(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
@@ -767,19 +775,24 @@ def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
 
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
+    warning = None
     with card_lock(path):
         doc = load_document(path)
         if target == "done":
             problems = done_problems(doc.text(), strict_session=strict_session)
             if problems:
                 raise CartableError("refusing done: " + "; ".join(problems))
+            warning = closing_warning(iter_receipts(doc.text()))
         doc.set_scalar("status", target)
         save_document(doc, path)
-    return {
+    payload = {
         "card_id": str(doc.value("id", default=card_id)),
         "status": target,
         "path": _rel_path(path, project),
     }
+    if warning is not None:
+        payload["warning"] = warning
+    return payload
 
 
 def _parse_mcp_delivery(raw: Any) -> dict[str, str] | None:
@@ -958,7 +971,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "card_id": {"type": "string", "description": "Optional single card id to lint."},
                 "strict_session": {
                     "type": "boolean",
-                    "description": "Require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards.",
+                    "description": "Require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards, and fail when the worker's session also closed.",
                 },
                 "root": _ROOT_PROP,
             },
@@ -1272,7 +1285,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "as_role": {"type": "string", "enum": list(AGENT_ROLES)},
                 "strict_session": {
                     "type": "boolean",
-                    "description": "Require explicit, distinct '- Session:' ids on worker and verifier receipts for done.",
+                    "description": "Require explicit, distinct '- Session:' ids on worker and verifier receipts for done, and refuse when the worker's session also closes.",
                 },
                 "root": _ROOT_PROP,
             },

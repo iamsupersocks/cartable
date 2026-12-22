@@ -72,6 +72,7 @@ _PIN_RE = re.compile(r"[0-9a-f]{64}\Z")
 _GRANT_ANY = re.compile(
     r"^Grants `([a-z]+)`(?: for commit [0-9a-fA-F]{7,64}| = (?:true|false))\.?$"
 )
+_OWNER_DID = re.compile(r"(?:claimed|released) by .")
 _LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
 _GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
 _GRANT_TRUE = re.compile(r"^Grants `([a-z]+)` = true\.?$")
@@ -381,6 +382,23 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
     else:
         return None
     return heading, "\n".join(lines[heading + 1 : end])
+
+
+def rollback_problem(doc: Document) -> tuple[int, str] | None:
+    """Line and reason when the card has no usable Rollback, or None.
+
+    A deploy grant needs a plan a reader can see, so a section whose heading is
+    inside an HTML comment does not count, whatever its text.
+    """
+    visible, literal = doc.section_readings("Rollback")
+    if literal and not visible:
+        return literal[0][0], "the Rollback heading is inside an HTML comment"
+    found = section_info(doc, "Rollback")
+    if found is None:
+        return 0, "the Rollback section is empty"
+    if not has_content(found[1], structured=False):
+        return found[0], "the Rollback section is empty"
+    return None
 
 
 def protected_text(doc: Document, name: str) -> tuple[str, bool] | None:
@@ -878,6 +896,59 @@ def verifier_session_problems(
     return problems
 
 
+def _closing_receipts(receipts: list[Receipt]) -> tuple[Receipt, Receipt] | None:
+    """The last worker receipt and the last orchestrator receipt after it.
+
+    ``claim`` and ``release`` also write orchestrator receipts. They only name
+    the owner, so they say nothing about who closes.
+    """
+    last_index = last_worker_index(receipts)
+    if last_index < 0:
+        return None
+    for receipt in reversed(receipts[last_index + 1 :]):
+        if receipt.role != "orchestrator":
+            continue
+        if receipt.dids and all(_OWNER_DID.match(did.strip()) for did in receipt.dids):
+            continue
+        return receipts[last_index], receipt
+    return None
+
+
+def self_closing_problem(receipts: list[Receipt]) -> str | None:
+    """Set when the session that did the work also wrote the closing receipt."""
+    pair = _closing_receipts(receipts)
+    if pair is None:
+        return None
+    worker, closer = (receipt.session.strip() for receipt in pair)
+    if not worker or worker.casefold() != closer.casefold():
+        return None
+    return (
+        f"orchestrator receipt shares session {closer!r} with the last worker receipt "
+        "(the pass that did the work must not close the card)"
+    )
+
+
+def closing_warning(receipts: list[Receipt]) -> str | None:
+    """What to say when a card closes and the worker may have closed its own work.
+
+    Different session ids settle it. Without both ids, the same ``Who`` proves
+    nothing either way, since one model may run two separate passes.
+    """
+    problem = self_closing_problem(receipts)
+    if problem is not None:
+        return problem
+    pair = _closing_receipts(receipts)
+    if pair is None or all(receipt.session.strip() for receipt in pair):
+        return None
+    worker, closer = (receipt.who.strip().casefold() for receipt in pair)
+    if not worker or worker != closer:
+        return None
+    return (
+        "the last worker receipt and the orchestrator receipt have the same Who, and "
+        "without both '- Session:' ids nothing shows that a different pass closed the card"
+    )
+
+
 def parse_delivery_arg(spec: str) -> dict[str, str]:
     """Parse ``merge=required,deploy=n/a`` into a one-level delivery map."""
     found: dict[str, str] = {}
@@ -1126,6 +1197,9 @@ def decide_evidence(
             receipts, require_session=strict_session
         )
         problems.extend(session_problems)
+    self_closing = self_closing_problem(receipts) if strict_session else None
+    if self_closing is not None:
+        problems.append(self_closing)
 
     qa_state_blocked = bool(
         (last_worker is not None and last_worker.state_errors)
@@ -1170,6 +1244,7 @@ def decide_evidence(
     accepted = (
         qa_accepted
         and not session_problems
+        and self_closing is None
         and not delivery_gaps
         and not record_problems
     )
@@ -1249,6 +1324,7 @@ def decide_evidence(
         verifier_present=latest_verifier is not None,
         observed_verified=observed_verified,
         session_blocked=bool(session_problems),
+        self_closing=self_closing is not None,
         delivery_blocked=bool(delivery_gaps),
         delivery_missing=delivery_missing,
         accepted_candidate=_candidate_ref(worker_candidate),
@@ -1320,6 +1396,7 @@ def _guidance_reason(
     verifier_present: bool,
     observed_verified: str | None,
     session_blocked: bool,
+    self_closing: bool,
     delivery_blocked: bool,
     delivery_missing: list[str],
     accepted_candidate: str | None,
@@ -1457,6 +1534,14 @@ def _guidance_reason(
             "memory_missing",
             "orchestrator",
             "Orchestrator: set memory to written: <link> or not needed: <reason>. Do not re-run QA.",
+        )
+    if self_closing:
+        return (
+            "session_not_independent",
+            "orchestrator",
+            "Orchestrator: the session that did the work also wrote the last orchestrator "
+            "receipt. Accept the card from another session, with its own receipt. "
+            "Do not re-run QA.",
         )
     if status == "done":
         return ("done", "orchestrator", "No action.")

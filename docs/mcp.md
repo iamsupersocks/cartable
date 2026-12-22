@@ -35,7 +35,7 @@ To let several clients share one running backend by URL, use `cartable-mcp-http`
 | --- | --- | --- |
 | `cartable_list` | read-only | List cards (`id`, `status`, `owner`, `title`, `path`), optional `status` filter |
 | `cartable_show` | read-only | Structured card summary, permissions, last receipt, `revision` (SHA-256 of the card text, after CRLF and CR become LF), and optional full `body` |
-| `cartable_check` | read-only | Lint one card or all cards (`ok`, `findings` with `path`, `line`, `message`, optional `strict_session`) |
+| `cartable_check` | read-only | Lint one card or all cards (`ok`, `findings` with `path`, `line`, `message`, optional `strict_session`; `warnings`, only when a card was closed by the session that did the work) |
 | `cartable_next` | read-only | Next step for one card. Same object as `cartable_explain`. Does not run the step. |
 | `cartable_explain` | read-only | Same ordered object as `cartable_next`: `id`, `status`, `reason`, `owner_role`, `next`, `limitations`, `evidence`. No prose, names, or paths. |
 | `cartable_stats` | read-only | Field-report counts from `cartable/cards/` (counts only by default; optional `by_worker` scorecard). `evidence_accepted` is QA chronology and bindings, not delivery, memory, or sessions. |
@@ -46,7 +46,7 @@ To let several clients share one running backend by URL, use `cartable-mcp-http`
 | `cartable_open` | mutation (orchestrator) | Open a new `draft` card with `title`, optional `outcome` and `prefix` |
 | `cartable_update` | mutation (orchestrator) | Update non-permission fields and sections (`title`, `repo`, `base`, `budget`, `memory`, `roles`, `outcome`, `scope`, `acceptance`, `context`, `rollback`, `decision`, `evidence`, `delivery`). A `delivery` object checks each allowed key and its exact value; a comma inside a value does not become another field. |
 | `cartable_receipt` | mutation | Append a contract section-5 receipt (`planner`, `worker`, `verifier`, `orchestrator`, optional `session`, `pin_contract`, and optional `merged`). Optional `idempotency_key` and `expect_revision` make retries safe; the result adds `outcome` (`written` or `replayed`) and `revision`. |
-| `cartable_status` | mutation | Move a card's state (`done` requires `orchestrator`, the shared evidence decision, distinct session, and valid `memory`) |
+| `cartable_status` | mutation | Move a card's state (`done` requires `orchestrator`, the shared evidence decision, distinct session, and valid `memory`; `warning` in the result when nothing shows that a different pass closed the card) |
 | `cartable_claim` | mutation (orchestrator) | Claim ownership of a card (`ready → in_progress`) |
 | `cartable_release` | mutation (orchestrator) | Release ownership of a card |
 
