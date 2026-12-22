@@ -74,6 +74,9 @@ _GRANT_ANY = re.compile(
 )
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _COMMENT_BLOCK = re.compile(r"^ {0,3}<!--")
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?=\S)| (?= )|$)")
+_RULE = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
+_NOT_PROSE = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|>|<!--|([-*_])(?: *\1){2,}$)")
 _LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
 _GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
 _GRANT_TRUE = re.compile(r"^Grants `([a-z]+)` = true\.?$")
@@ -388,24 +391,47 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
 def _in_comment_block(lines: list[str], index: int) -> bool:
     """Whether Markdown hides this heading in an HTML comment.
 
-    Only a line that starts with ``<!--`` opens a comment a heading can be in: a
-    marker inside a paragraph, a code span or a fenced block does not hide it.
+    The heading starts at the margin, so it ends any list item: only a comment
+    that opens outside a list, on a line that starts with ``<!--``, can hold it. A
+    marker in a paragraph, a code span or a code block hides nothing.
     """
-    fence = ""
-    hidden = False
-    for line in lines[:index]:
-        if hidden:
-            hidden = "-->" not in line
+    block = ""  # the open fence, or "<!--"
+    item = 0  # content column of the open list item, 0 outside a list
+    empty = False  # the line before opened an item and wrote nothing in it
+    prose = False  # the line before is text that this line may continue
+    for line in lines[: index + 1]:
+        text = line.expandtabs(4).rstrip()
+        if block == "<!--":
+            block = "" if "-->" in text else block
             continue
-        mark = _FENCE.match(line)
+        mark = _FENCE.match(text)
+        if block:
+            if mark and mark.group(1).startswith(block) and not mark.group(2).strip():
+                block = ""
+            continue
+        fence = mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2))
+        if not text:
+            item = 0 if empty else item
+            empty = prose = False
+            continue
+        if item and len(text) - len(text.lstrip()) >= item:
+            empty, prose = False, True
+            continue
+        found = None if _RULE.match(text) else _LIST_ITEM.match(text)
+        if found and not (prose and not item and found.end() == len(text)):
+            empty = found.end() == len(text)
+            item, prose = found.end() + empty, not empty
+            continue
+        plain = not fence and not _NOT_PROSE.match(text)
+        if item and prose and plain:
+            continue
+        prose = plain and (prose or not text.startswith("    "))
+        item, empty = 0, False
         if fence:
-            if mark and mark.group(1).startswith(fence) and not mark.group(2).strip():
-                fence = ""
-        elif mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2)):
-            fence = mark.group(1)
-        elif _COMMENT_BLOCK.match(line):
-            hidden = "-->" not in line
-    return hidden
+            block = mark.group(1)
+        elif _COMMENT_BLOCK.match(text) and "-->" not in text:
+            block = "<!--"
+    return block == "<!--"
 
 
 def rollback_problem(doc: Document) -> tuple[int, str] | None:
@@ -923,8 +949,8 @@ def _closing_receipts(receipts: list[Receipt]) -> tuple[Receipt, Receipt] | None
     """The last worker receipt and the last orchestrator receipt after it.
 
     ``claim`` and ``release`` also write orchestrator receipts. They only name
-    the owner, so they say nothing about who closes. Their text is exactly
-    ``claimed by <Who>`` or ``released by <Who>``: anything else is a real receipt.
+    the owner, so they say nothing about who closes. Those never have a session,
+    and their text is exactly ``claimed by <Who>`` or ``released by <Who>``.
     """
     last_index = last_worker_index(receipts)
     if last_index < 0:
@@ -933,7 +959,8 @@ def _closing_receipts(receipts: list[Receipt]) -> tuple[Receipt, Receipt] | None
         if receipt.role != "orchestrator":
             continue
         who = receipt.who.strip()
-        if [did.strip() for did in receipt.dids] in ([f"claimed by {who}"], [f"released by {who}"]):
+        dids = [did.strip() for did in receipt.dids]
+        if not receipt.session.strip() and dids in ([f"claimed by {who}"], [f"released by {who}"]):
             continue
         return receipts[last_index], receipt
     return None

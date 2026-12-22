@@ -46,7 +46,7 @@ To let several clients share one running backend by URL, use `cartable-mcp-http`
 | `cartable_open` | mutation (orchestrator) | Open a new `draft` card with `title`, optional `outcome` and `prefix` |
 | `cartable_update` | mutation (orchestrator) | Update non-permission fields and sections (`title`, `repo`, `base`, `budget`, `memory`, `roles`, `outcome`, `scope`, `acceptance`, `context`, `rollback`, `decision`, `evidence`, `delivery`). A `delivery` object checks each allowed key and its exact value; a comma inside a value does not become another field. |
 | `cartable_receipt` | mutation | Append a contract section-5 receipt (`planner`, `worker`, `verifier`, `orchestrator`, optional `session`, `pin_contract`, and optional `merged`). Optional `idempotency_key` and `expect_revision` make retries safe; the result adds `outcome` (`written` or `replayed`) and `revision`. |
-| `cartable_status` | mutation | Move a card's state (`done` requires `orchestrator`, the shared evidence decision, distinct session, and valid `memory`; `warning` in the result when the orchestrator receipt after the work has the worker's session, or the same `Who` without both session ids) |
+| `cartable_status` | mutation | Move a card's state (`done` requires `orchestrator`, the shared evidence decision, no session id shared by the worker and the verifier, and valid `memory`; `warning` in the result when the orchestrator receipt after the work has the worker's session, or the same `Who` without both session ids) |
 | `cartable_claim` | mutation (orchestrator) | Claim ownership of a card (`ready → in_progress`) |
 | `cartable_release` | mutation (orchestrator) | Release ownership of a card |
 

@@ -119,18 +119,18 @@ def test_claims_and_earlier_receipts_are_not_the_closing_receipt(project: Path):
     assert _close(project) == (0, "0001 done\n", "")
 
 
-RELEASED = "released by CI; verified production and closed the card."
-
-
-def test_a_closing_receipt_that_reads_like_a_release_still_counts(project: Path):
+@pytest.mark.parametrize(
+    "released", ["released by CI; verified production and closed the card.", f"released by {A}"]
+)
+def test_a_closing_receipt_that_reads_like_a_release_still_counts(project: Path, released: str):
     _card(project, (A, "thread-1"), None)
-    _receipt(project, "orchestrator", A, "thread-1", did=RELEASED)
+    _receipt(project, "orchestrator", A, "thread-1", did=released)
     code, out, _err = _run(project, "next", "0001", "--strict-session", "--json")
     assert code == 0 and json.loads(out)["reason"] == "session_not_independent"
     code, _out, err = _close(project, "--strict-session")
     assert code != 0 and "shares session 'thread-1'" in err
     # Another session closing with the same words settles it.
-    _receipt(project, "orchestrator", B, "thread-2", did=RELEASED)
+    _receipt(project, "orchestrator", B, "thread-2", did=released)
     assert _close(project, "--strict-session") == (0, "0001 done\n", "")
 
 
@@ -207,6 +207,12 @@ def test_a_visible_rollback_next_to_a_commented_one_still_allows_a_deploy(projec
         "    <!-- indented code",
         "<!-- one line --> text",
         "<!--\nseveral\nlines\n-->",
+        "- ```html\n  <!--\n  ```",
+        "- item\n\n  <!-- a list item ends with the next heading",
+        "- item\nthat goes on\n  <!--",
+        "1. - ~~~\n     <!--",
+        "* \n  <!--",
+        "text\n\n    code\n-\n  <!--",
     ],
 )
 def test_a_marker_that_hides_nothing_does_not_cost_the_rollback(project: Path, before: str):
@@ -217,7 +223,20 @@ def test_a_marker_that_hides_nothing_does_not_cost_the_rollback(project: Path, b
     assert _run(project, "check") == (0, "", "")
 
 
-@pytest.mark.parametrize("before", ["<!--", "```\n```\n<!-- note", "<!-- `-->\n  <!-- again"])
+@pytest.mark.parametrize(
+    "before",
+    [
+        "<!--",
+        "```\n```\n<!-- note",
+        "<!-- `-->\n  <!-- again",
+        "- ```sh\n  run\n  ```\n\n<!--",
+        "- item\n<!--",
+        "- ```\n<!--",
+        "* * *\n  <!--",
+        "-\n\n  <!--",
+        "text\n1)\n  <!--",
+    ],
+)
 def test_a_comment_left_open_hides_the_rollback(project: Path, before: str):
     path = open_card(project)
     text = _with_rollback(path, f"{before}\n\n## Rollback\n\nRestore the backup.")
