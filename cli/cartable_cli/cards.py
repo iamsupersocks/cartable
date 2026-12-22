@@ -72,7 +72,8 @@ _PIN_RE = re.compile(r"[0-9a-f]{64}\Z")
 _GRANT_ANY = re.compile(
     r"^Grants `([a-z]+)`(?: for commit [0-9a-fA-F]{7,64}| = (?:true|false))\.?$"
 )
-_OWNER_DID = re.compile(r"(?:claimed|released) by .")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_COMMENT_BLOCK = re.compile(r"^ {0,3}<!--")
 _LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
 _GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
 _GRANT_TRUE = re.compile(r"^Grants `([a-z]+)` = true\.?$")
@@ -384,18 +385,40 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
     return heading, "\n".join(lines[heading + 1 : end])
 
 
+def _in_comment_block(lines: list[str], index: int) -> bool:
+    """Whether Markdown hides this heading in an HTML comment.
+
+    Only a line that starts with ``<!--`` opens a comment a heading can be in: a
+    marker inside a paragraph, a code span or a fenced block does not hide it.
+    """
+    fence = ""
+    hidden = False
+    for line in lines[:index]:
+        if hidden:
+            hidden = "-->" not in line
+            continue
+        mark = _FENCE.match(line)
+        if fence:
+            if mark and mark.group(1).startswith(fence) and not mark.group(2).strip():
+                fence = ""
+        elif mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2)):
+            fence = mark.group(1)
+        elif _COMMENT_BLOCK.match(line):
+            hidden = "-->" not in line
+    return hidden
+
+
 def rollback_problem(doc: Document) -> tuple[int, str] | None:
     """Line and reason when the card has no usable Rollback, or None.
 
     A deploy grant needs a plan a reader can see, so a section whose heading is
     inside an HTML comment does not count, whatever its text.
     """
-    visible, literal = doc.section_readings("Rollback")
-    if literal and not visible:
-        return literal[0][0], "the Rollback heading is inside an HTML comment"
     found = section_info(doc, "Rollback")
     if found is None:
         return 0, "the Rollback section is empty"
+    if _in_comment_block(doc.lines, found[0]):
+        return found[0], "the Rollback heading is inside an HTML comment"
     if not has_content(found[1], structured=False):
         return found[0], "the Rollback section is empty"
     return None
@@ -900,7 +923,8 @@ def _closing_receipts(receipts: list[Receipt]) -> tuple[Receipt, Receipt] | None
     """The last worker receipt and the last orchestrator receipt after it.
 
     ``claim`` and ``release`` also write orchestrator receipts. They only name
-    the owner, so they say nothing about who closes.
+    the owner, so they say nothing about who closes. Their text is exactly
+    ``claimed by <Who>`` or ``released by <Who>``: anything else is a real receipt.
     """
     last_index = last_worker_index(receipts)
     if last_index < 0:
@@ -908,7 +932,8 @@ def _closing_receipts(receipts: list[Receipt]) -> tuple[Receipt, Receipt] | None
     for receipt in reversed(receipts[last_index + 1 :]):
         if receipt.role != "orchestrator":
             continue
-        if receipt.dids and all(_OWNER_DID.match(did.strip()) for did in receipt.dids):
+        who = receipt.who.strip()
+        if [did.strip() for did in receipt.dids] in ([f"claimed by {who}"], [f"released by {who}"]):
             continue
         return receipts[last_index], receipt
     return None

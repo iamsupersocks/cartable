@@ -119,6 +119,21 @@ def test_claims_and_earlier_receipts_are_not_the_closing_receipt(project: Path):
     assert _close(project) == (0, "0001 done\n", "")
 
 
+RELEASED = "released by CI; verified production and closed the card."
+
+
+def test_a_closing_receipt_that_reads_like_a_release_still_counts(project: Path):
+    _card(project, (A, "thread-1"), None)
+    _receipt(project, "orchestrator", A, "thread-1", did=RELEASED)
+    code, out, _err = _run(project, "next", "0001", "--strict-session", "--json")
+    assert code == 0 and json.loads(out)["reason"] == "session_not_independent"
+    code, _out, err = _close(project, "--strict-session")
+    assert code != 0 and "shares session 'thread-1'" in err
+    # Another session closing with the same words settles it.
+    _receipt(project, "orchestrator", B, "thread-2", did=RELEASED)
+    assert _close(project, "--strict-session") == (0, "0001 done\n", "")
+
+
 def test_the_mcp_server_gives_the_same_warning(project: Path):
     _card(project, (A, "thread-1"), (A, "thread-1"))
     config = mcp.ServerConfig(root=str(project), allow_mutations=True)
@@ -180,3 +195,34 @@ def test_a_visible_rollback_next_to_a_commented_one_still_allows_a_deploy(projec
     _with_rollback(path, HIDDEN + "\n\n## Rollback\n\nRedeploy the previous release.")
     assert _run(project, "grant", "0001", "deploy=true")[0] == 0
     assert _run(project, "check") == (0, "", "")
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "The template uses `<!--` markers.",
+        "A paragraph with a marker <!-- in it",
+        "```html\n<!--\n```",
+        "~~~~\n~~~\n<!--\n~~~~",
+        "    <!-- indented code",
+        "<!-- one line --> text",
+        "<!--\nseveral\nlines\n-->",
+    ],
+)
+def test_a_marker_that_hides_nothing_does_not_cost_the_rollback(project: Path, before: str):
+    path = open_card(project)
+    note = "Restore the backup.\n\n<!-- How to undo a deploy. -->"
+    _with_rollback(path, f"{before}\n\n## Rollback\n\n{note}")
+    assert _run(project, "grant", "0001", "deploy=true")[0] == 0
+    assert _run(project, "check") == (0, "", "")
+
+
+@pytest.mark.parametrize("before", ["<!--", "```\n```\n<!-- note", "<!-- `-->\n  <!-- again"])
+def test_a_comment_left_open_hides_the_rollback(project: Path, before: str):
+    path = open_card(project)
+    text = _with_rollback(path, f"{before}\n\n## Rollback\n\nRestore the backup.")
+    head, tail = text.split("Restore the backup.")
+    path.write_text(head + "Restore the backup." + tail.replace("<!--", "").replace("-->", ""), encoding="utf-8")
+    code, _out, err = _run(project, "grant", "0001", "deploy=true")
+    assert code != 0 and "the Rollback heading is inside an HTML comment" in err
+    assert "deploy: false" in path.read_text(encoding="utf-8")

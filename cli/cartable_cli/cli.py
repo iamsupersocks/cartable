@@ -313,7 +313,8 @@ def build_parser() -> argparse.ArgumentParser:
     guidance.add_argument(
         "--strict-session",
         action="store_true",
-        help="treat missing or shared session ids as blocking, as check does",
+        help="require explicit, distinct '- Session:' ids on worker and verifier receipts, "
+        "and block when the worker's session also closed",
     )
     nxt = sub.add_parser(
         "next",

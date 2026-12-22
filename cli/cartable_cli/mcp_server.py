@@ -994,7 +994,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "card_id": {"type": "string"},
                 "strict_session": {
                     "type": "boolean",
-                    "description": "Treat missing or shared session ids as blocking.",
+                    "description": "Require explicit, distinct '- Session:' ids on worker and verifier receipts, and block when the worker's session also closed.",
                 },
                 "root": _ROOT_PROP,
             },
@@ -1018,7 +1018,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "card_id": {"type": "string"},
                 "strict_session": {
                     "type": "boolean",
-                    "description": "Treat missing or shared session ids as blocking.",
+                    "description": "Require explicit, distinct '- Session:' ids on worker and verifier receipts, and block when the worker's session also closed.",
                 },
                 "root": _ROOT_PROP,
             },
