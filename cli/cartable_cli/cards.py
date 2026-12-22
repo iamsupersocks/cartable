@@ -78,6 +78,8 @@ _LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|([0-9]{1,9})[.)])(?: {1,4}(?=[^ ])| (?
 _RULE = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
 _UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)$")
 _ATX = re.compile(r"^ {0,3}#{1,6}(?: |$)")
+_TASK = re.compile(r"\[[ xX]\]")
+_TABLE = re.compile(r"^ {0,3}\|? *:?-+:? *(?:\| *:?-+:? *)*\|?$")
 _COMMENT_BLOCK = re.compile(r"^ {0,3}<!--")
 _LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
 _GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
@@ -394,38 +396,44 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
 def _commented_lines(lines: list[str]) -> set[int]:
     """Lines that Markdown puts inside an HTML comment, first line excluded.
 
-    This follows the block rules of CommonMark for what decides it: quotes, list
-    items, paragraphs, fenced code and comments. A comment starts on a line that
-    begins with ``<!--``, and ends with ``-->`` or with the quote or list item it
-    is in. A marker in a paragraph, a code span or a code block hides nothing.
+    This follows the block rules of GitHub's Markdown for what decides it: quotes,
+    list items, paragraphs, tables, fenced code and comments. A comment starts on a
+    line that begins with ``<!--``, and ends with ``-->`` or with the quote or list
+    item it is in. A marker in a paragraph, a code span or a code block hides nothing.
     """
+
+    def cells(row: str) -> int:
+        return len(re.findall(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", row.strip()))) + 1
+
     hidden: set[int] = set()
     outer: list[int] = []  # open containers: width of a list item, 0 for a quote
-    leaf = ""  # what is open inside: "text", the fence, "<!--", or nothing
-    bare = False  # the line before opened a list item and wrote nothing in it
+    leaf = ""  # what is open inside: "text", "table", the fence, "<!--", or nothing
+    before: str | None = None  # last line of the paragraph, None once it cannot head a table
+    bare = False  # the open list item has nothing in it yet
     for index, line in enumerate(lines):
-        text = line.expandtabs(4).rstrip(" \r")
+        text = line.expandtabs(4).rstrip("\r")
         depth = 0
         for width in outer:
             quote = None if width else _QUOTE.match(text)
-            if width and not text:
+            if width and text.startswith(" " * width):
+                text = text[width:]
+            elif width and not text.strip(" "):
                 if bare and depth == len(outer) - 1:
                     break
-            elif width and text.startswith(" " * width):
-                text = text[width:]
             elif quote:
                 text = text[quote.end() :]
             else:
                 break
             depth += 1
-        bare = False
+        text = text.rstrip(" ")
         inside = depth == len(outer)
+        bare = bare and inside and not text
         if inside and leaf == "<!--":
             hidden.add(index)
             leaf = "" if "-->" in text else leaf
             continue
         fence = _FENCE.match(text)
-        if inside and leaf not in ("", "text"):
+        if inside and leaf not in ("", "text", "table"):
             if fence and fence.group(1).startswith(leaf) and not fence.group(2):
                 leaf = ""
             continue
@@ -445,6 +453,8 @@ def _commented_lines(lines: list[str]) -> set[int]:
                 bare = item.end() == len(text)
                 opened.append(item.end() + bare)
                 text = text[item.end() :]
+                if _TASK.fullmatch(text) and line.rstrip("\r").endswith((" ", "\t")):
+                    bare, text = True, ""
             else:
                 break
         fence = _FENCE.match(text)
@@ -457,9 +467,17 @@ def _commented_lines(lines: list[str]) -> set[int]:
         elif follows and not opened:
             if inside and _UNDERLINE.match(text):
                 leaf = ""
+            elif inside and before is not None and _TABLE.match(text):
+                leaf = "table" if cells(text) == cells(before) else leaf
+                before = None
+            elif before is not None:
+                before = text
             continue
-        else:
-            leaf = "" if text.startswith("    ") else "text"
+        elif text.startswith("    "):
+            leaf = ""
+        elif leaf != "table" or opened or not inside:
+            leaf = "text"
+            before = text
         outer[depth:] = opened
     return hidden
 
@@ -477,14 +495,15 @@ def rollback_problem(doc: Document) -> tuple[int, str] | None:
         return found[0], "the Rollback section is empty"
     hidden = _commented_lines(doc.lines)
     if found[0] in hidden:
-        # A comment before it can make the first match the wrong one.
-        shown = [(index, name) for index, name in doc.headings() if index not in hidden]
-        ends = [index for index, _name in shown[1:]] + [len(doc.lines)]
-        for (index, name), end in zip(shown, ends):
-            body = "\n".join(doc.lines[index + 1 : end])
-            name = blank_comments(name).split("<!--")[0].strip()
-            if name == "Rollback" and has_content(body, structured=False):
-                return None
+        # A comment above can make the first match the wrong one: look for a title
+        # outside comments, however it is written, with text under it.
+        shown = [index for index, _name in doc.headings() if index not in hidden]
+        for index, line in enumerate(doc.lines):
+            title = blank_comments(line).split("<!--")[0].strip(" \t\r#*_")
+            if title == "Rollback" and index not in hidden:
+                end = min((other for other in shown if other > index), default=len(doc.lines))
+                if has_content("\n".join(doc.lines[index + 1 : end]), structured=False):
+                    return None
         return found[0], "the Rollback heading is inside an HTML comment"
     return None
 
