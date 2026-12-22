@@ -198,6 +198,14 @@ def test_a_rollback_with_its_heading_in_a_comment_does_not_allow_a_deploy(projec
     assert f"{path.name}:{line}: deploy is granted but the Rollback heading is inside an HTML comment" in out
 
 
+def test_a_visible_rollback_whose_heading_has_a_note_still_allows_a_deploy(project: Path):
+    path = open_card(project)
+    old = "<!--\n## Rollback\n\nOld plan.\n-->\n\nMarkers look like `<!--`."
+    _with_rollback(path, f"{old}\n\n## Rollback <!-- note -->\n\nRestore the backup.")
+    assert _run(project, "grant", "0001", "deploy=true")[0] == 0
+    assert _run(project, "check") == (0, "", "")
+
+
 def test_a_visible_rollback_next_to_a_commented_one_still_allows_a_deploy(project: Path):
     path = open_card(project)
     _with_rollback(path, HIDDEN + "\n\n## Rollback\n\nRedeploy the previous release.")
@@ -247,6 +255,7 @@ def test_a_marker_that_hides_nothing_does_not_cost_the_rollback(project: Path, b
         "text\n1)\n  <!--",
         "- ```sh\n  run\n  ```\nNotes:\n\n  <!--",
         "> <!--\n\n<!--",
+        "\uff11. not a list\n   <!--",
     ],
 )
 def test_a_comment_left_open_hides_the_rollback(project: Path, before: str):

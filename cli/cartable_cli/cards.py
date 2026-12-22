@@ -74,7 +74,7 @@ _GRANT_ANY = re.compile(
 )
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _QUOTE = re.compile(r"^ {0,3}> ?")
-_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?: {1,4}(?=\S)| (?= )|$)")
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|([0-9]{1,9})[.)])(?: {1,4}(?=[^ ])| (?= )|$)")
 _RULE = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
 _UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)$")
 _ATX = re.compile(r"^ {0,3}#{1,6}(?: |$)")
@@ -426,7 +426,7 @@ def _commented_lines(lines: list[str]) -> set[int]:
             continue
         fence = _FENCE.match(text)
         if inside and leaf not in ("", "text"):
-            if fence and fence.group(1).startswith(leaf) and not fence.group(2).strip():
+            if fence and fence.group(1).startswith(leaf) and not fence.group(2):
                 leaf = ""
             continue
         follows = leaf == "text"  # this line may continue a paragraph
@@ -482,6 +482,7 @@ def rollback_problem(doc: Document) -> tuple[int, str] | None:
         ends = [index for index, _name in shown[1:]] + [len(doc.lines)]
         for (index, name), end in zip(shown, ends):
             body = "\n".join(doc.lines[index + 1 : end])
+            name = blank_comments(name).split("<!--")[0].strip()
             if name == "Rollback" and has_content(body, structured=False):
                 return None
         return found[0], "the Rollback heading is inside an HTML comment"
