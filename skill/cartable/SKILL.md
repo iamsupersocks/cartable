@@ -10,7 +10,7 @@ The state of the work lives on a card, not in the conversation. This skill is th
 ## Before working
 
 1. Find the card (files in `cartable/cards/`, or the project's board). Read it and its last receipt.
-2. No card and the task is not trivial? Create one from the template with `status: draft`. Ask the human to confirm the outcome, scope and permissions. Trivial means: one file, nothing beyond the request, easy to revert, obvious check.
+2. No card and the task is not trivial? Create one from the template with `status: draft` and write on it what the request already settles. Then ask the human in one message to confirm the outcome, scope and permissions and to settle what is still open. The request itself, however clear, is neither the card nor that confirmation. Trivial means that the whole mission, not just the next step or the file you deliver, meets all of these: one file, nothing beyond the request, no real choice left to you, easy to revert, obvious check. If one of these stops being true along the way, stop and open the card before continuing.
 3. Check that the base the card names still exists.
 4. Identify your role on the card: orchestrator, planner, worker or verifier.
 
