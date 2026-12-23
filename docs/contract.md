@@ -187,7 +187,11 @@ Any agent picking up a card, in a new session or another harness:
 
 ## 8. What needs a card
 
-A change can skip the card when all of these are true: it touches one file, it does nothing beyond what was asked, it is easy to revert, and its check is obvious (a typo, a one-line fix with a test that already covers it). Everything else gets a card.
+A change can skip the card when all of these are true: it touches one file, it does nothing beyond what was asked, it leaves the agent no real choice to make, it is easy to revert, and its check is obvious (a typo, a one-line fix with a test that already covers it). Everything else gets a card.
+
+- **Judge the whole mission**, not the next step or the file delivered. A one-page website is one file, but it needs content, choices and a check, so it gets a card.
+- **The request is neither the card nor the confirmation**, however clear it is. The agent writes on the card what the request already settles, then asks the human in one message to confirm the card and to settle what is still open.
+- **Look again when the work grows.** If one of the conditions stops being true along the way, the agent stops and opens the card before continuing.
 
 ## 9. Several humans, one repository
 

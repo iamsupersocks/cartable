@@ -194,7 +194,7 @@ Every open item below is small and self-contained — see [CONTRIBUTING.md](CONT
 
 More than "ask the agent and merge". Here is what it costs and what it bought us.
 
-**The cost.** A card is about ten lines, written once. A verifier is one more agent pass, on another provider when you can. A grant is one line. Trivial changes skip the card entirely: one file, nothing beyond the request, easy to revert, obvious check (see the [skill](skill/cartable/SKILL.md)). The [`cartable` CLI](cli/), [`cartable-mcp`](docs/mcp.md) and the queue write the receipts, so nobody types them by hand.
+**The cost.** A card is about ten lines, written once. A verifier is one more agent pass, on another provider when you can. A grant is one line. Trivial changes skip the card entirely: one file, nothing beyond the request, no real choice to make, easy to revert, obvious check (see [what needs a card](docs/contract.md#8-what-needs-a-card)). The [`cartable` CLI](cli/), [`cartable-mcp`](docs/mcp.md) and the queue write the receipts, so nobody types them by hand.
 
 **What it bought.** One card in eleven that reached the verifier was refused, and most refusals were the expensive kind: production, security, a missing guard. A quarter of the cards still went from contract to done in under 1.4 hours.
 
