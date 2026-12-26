@@ -26,7 +26,6 @@ from typing import Any, Callable, TextIO
 
 from cartable_cli import __version__
 from cartable_cli.cards import (
-    DECISIONS_MD,
     DELIVERY_KEYS,
     DELIVERY_VALUES,
     GRANTS,
@@ -56,7 +55,6 @@ from cartable_cli.cards import (
     save_document,
     set_owner,
     slugify,
-    template_bytes,
     today,
     update_card,
 )
@@ -74,9 +72,10 @@ from cartable_cli.grants_guard import verify_grants
 from cartable_cli.receipts import (
     ReceiptRefused,
     build_request,
-    card_lock,
     creation_lock,
+    init_cartable,
     lookup_payload,
+    mutate_card,
     receipt_payload,
     receipt_results,
     record_receipt,
@@ -133,9 +132,11 @@ class ServerConfig:
         allowed_roles: frozenset[str] | None = None,
         remote: bool = False,
         allowed_signers: str | None = None,
+        require_expect_revision: bool = False,
     ) -> None:
         self.root = str(Path(root).expanduser().resolve()) if root else None
         self.allow_mutations = bool(allow_mutations)
+        self.require_expect_revision = bool(require_expect_revision)
         # ``remote`` is set by network transports: clients may not name
         # server-side files and git refs must not look like options.
         self.remote = bool(remote)
@@ -319,7 +320,8 @@ def _handle_list(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
         raise CartableError("no cartable/cards directory; run cartable_init")
     cards: list[dict[str, str]] = []
     for path in iter_card_paths(cards_dir):
-        doc = load_document(path)
+        text = read_text(path)
+        doc = Document.parse(text, path)
         status = str(doc.value("status", default=""))
         if status_filter and status != status_filter:
             continue
@@ -332,6 +334,7 @@ def _handle_list(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
         cards.append(
             {
                 "id": str(card_id),
+                "revision": revision_of(text),
                 "status": status,
                 "owner": owner_name(doc),
                 "title": one_line(title),
@@ -496,22 +499,9 @@ def _handle_init(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
     _check_extra_args(arguments, {"root"}, "cartable_init")
     _require_orchestrator(config, "initializing a cartable")
     project, cartable = _resolve_root(arguments, config)
-    cards = cartable / "cards"
-    memory = cartable / "memory"
-    cards.mkdir(parents=True, exist_ok=True)
-    memory.mkdir(parents=True, exist_ok=True)
-    template = cards / "_template.md"
-    decisions = memory / "decisions.md"
-    if template.exists():
-        template_status = "unchanged"
-    else:
-        template.write_bytes(template_bytes())
-        template_status = "created"
-    if decisions.exists():
-        decisions_status = "unchanged"
-    else:
-        decisions.write_text(DECISIONS_MD, encoding="utf-8", newline="\n")
-        decisions_status = "created"
+    template = cartable / "cards" / "_template.md"
+    decisions = cartable / "memory" / "decisions.md"
+    template_status, decisions_status = init_cartable(cartable)
     return {
         "root": project.as_posix(),
         "template": {"path": _rel_path(template, project), "status": template_status},
@@ -553,9 +543,16 @@ def _handle_open(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
             if not outcome:
                 raise CartableError("outcome is empty")
             doc.set_section("Outcome", outcome)
-        save_document(doc, path)
+        new_text = doc.text()
+        try:
+            save_document(doc, path)
+        except OSError as exc:
+            raise CartableError(
+                f"cannot write {path.name}: {exc.strerror or 'write failed'}"
+            ) from exc
     return {
         "id": card_id,
+        "revision": revision_of(new_text),
         "status": "draft",
         "title": title,
         "path": _rel_path(path, project),
@@ -568,6 +565,7 @@ def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
         {
             "root",
             "card_id",
+            "expect_revision",
             "title",
             "repo",
             "base",
@@ -587,6 +585,7 @@ def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
     )
     _require_orchestrator(config, "updating a card")
     card_id = _require_str(arguments, "card_id")
+    expect = _optional_revision(arguments, config)
 
     str_fields: dict[str, str | None] = {}
     for key in (
@@ -622,9 +621,9 @@ def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
 
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    with card_lock(path):
-        doc = load_document(path)
-        updated = update_card(
+
+    def _apply(doc: Document) -> list[str]:
+        return update_card(
             doc,
             title=str_fields["title"],
             repo=str_fields["repo"],
@@ -642,9 +641,16 @@ def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
             delivery=delivery,
             day=today(),
         )
-        save_document(doc, path)
+
+    doc, revision, updated = mutate_card(
+        path,
+        _apply,
+        action="update",
+        expect_revision=expect,
+    )
     return {
         "card_id": str(doc.value("id", default=card_id)),
+        "revision": revision,
         "updated": updated,
         "path": _rel_path(path, project),
     }
@@ -687,7 +693,7 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
     limits = _require_str(arguments, "limits", required=False, allow_empty=True)
     pin_contract = _optional_bool(arguments, "pin_contract", False)
     key = _optional_key(arguments)
-    expect = _optional_revision(arguments)
+    expect = _optional_revision(arguments, config)
     request = build_request(
         role=role,
         who=who,
@@ -727,9 +733,17 @@ def _optional_key(arguments: dict[str, Any], *, required: bool = False) -> str |
         raise ToolError("invalid_input", str(exc)) from exc
 
 
-def _optional_revision(arguments: dict[str, Any]) -> str | None:
+def _optional_revision(
+    arguments: dict[str, Any], config: ServerConfig | None = None
+) -> str | None:
     raw = arguments.get("expect_revision")
     if raw is None:
+        if config is not None and config.require_expect_revision:
+            raise ToolError(
+                "expect_revision_required",
+                "expect_revision is required on this server; read the card with "
+                "cartable_show and pass its revision as expect_revision",
+            )
         return None
     try:
         return validate_revision(raw)
@@ -757,13 +771,16 @@ def _handle_receipt_export(arguments: dict[str, Any], config: ServerConfig) -> d
 
 def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
     _check_extra_args(
-        arguments, {"root", "card_id", "state", "as_role", "strict_session"}, "cartable_status"
+        arguments,
+        {"root", "card_id", "expect_revision", "state", "as_role", "strict_session"},
+        "cartable_status",
     )
     card_id = _require_str(arguments, "card_id")
     target = _require_str(arguments, "state")
     if target not in STATES:
         raise ToolError("invalid_input", f"state must be one of: {', '.join(STATES)}")
     role = _validate_agent_role(_require_str(arguments, "as_role"), config, "as_role")
+    expect = _optional_revision(arguments, config)
     strict_session = _optional_bool(arguments, "strict_session", False)
     allowed = WHO_MAY_SET[target]
     if role not in allowed:
@@ -775,18 +792,26 @@ def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
 
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    warning = None
-    with card_lock(path):
-        doc = load_document(path)
+
+    def _apply(doc: Document) -> str | None:
+        warning = None
         if target == "done":
             problems = done_problems(doc.text(), strict_session=strict_session)
             if problems:
                 raise CartableError("refusing done: " + "; ".join(problems))
             warning = closing_warning(iter_receipts(doc.text()))
         doc.set_scalar("status", target)
-        save_document(doc, path)
-    payload = {
+        return warning
+
+    doc, revision, warning = mutate_card(
+        path,
+        _apply,
+        action="status",
+        expect_revision=expect,
+    )
+    payload: dict[str, Any] = {
         "card_id": str(doc.value("id", default=card_id)),
+        "revision": revision,
         "status": target,
         "path": _rel_path(path, project),
     }
@@ -842,16 +867,19 @@ def _handle_explain(arguments: dict[str, Any], config: ServerConfig) -> dict[str
 
 
 def _handle_claim(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
-    _check_extra_args(arguments, {"root", "card_id", "owner"}, "cartable_claim")
+    _check_extra_args(
+        arguments, {"root", "card_id", "expect_revision", "owner"}, "cartable_claim"
+    )
     _require_orchestrator(config, "claiming a card")
     card_id = _require_str(arguments, "card_id")
+    expect = _optional_revision(arguments, config)
     name = one_line(_require_str(arguments, "owner"))
     if not name:
         raise CartableError("owner is empty")
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    with card_lock(path):
-        doc = load_document(path)
+
+    def _apply(doc: Document) -> tuple[str, bool]:
         raw_status = doc.value("status", default="")
         status = raw_status.strip() if isinstance(raw_status, str) else ""
         if status == "draft":
@@ -864,39 +892,44 @@ def _handle_claim(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
         if current and current != name:
             raise CartableError(f"refusing claim: card is owned by {current}")
         if current == name and status != "ready":
-            return {
-                "card_id": str(doc.value("id", default=card_id)),
-                "owner": name,
-                "status": status,
-                "changed": False,
-                "path": _rel_path(path, project),
-            }
+            return status, False
         set_owner(doc, name)
         new_status = "in_progress" if status == "ready" else status
         if status == "ready":
             doc.set_scalar("status", "in_progress")
         doc.append_to_section("Receipts", _owner_receipt(name, f"claimed by {name}"))
-        save_document(doc, path)
+        return new_status, True
+
+    doc, revision, (new_status, changed) = mutate_card(
+        path,
+        _apply,
+        action="claim",
+        expect_revision=expect,
+    )
     return {
         "card_id": str(doc.value("id", default=card_id)),
+        "revision": revision,
         "owner": name,
         "status": new_status,
-        "changed": True,
+        "changed": changed,
         "path": _rel_path(path, project),
     }
 
 
 def _handle_release(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
-    _check_extra_args(arguments, {"root", "card_id", "owner"}, "cartable_release")
+    _check_extra_args(
+        arguments, {"root", "card_id", "expect_revision", "owner"}, "cartable_release"
+    )
     _require_orchestrator(config, "releasing a card")
     card_id = _require_str(arguments, "card_id")
+    expect = _optional_revision(arguments, config)
     name = one_line(_require_str(arguments, "owner"))
     if not name:
         raise CartableError("owner is empty")
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
-    with card_lock(path):
-        doc = load_document(path)
+
+    def _apply(doc: Document) -> str:
         current = owner_name(doc)
         if not current:
             raise CartableError("refusing release: card has no owner")
@@ -904,11 +937,18 @@ def _handle_release(arguments: dict[str, Any], config: ServerConfig) -> dict[str
             raise CartableError(f"refusing release: card is owned by {current}")
         set_owner(doc, "")
         doc.append_to_section("Receipts", _owner_receipt(name, f"released by {name}"))
-        save_document(doc, path)
-    raw_status = doc.value("status", default="")
-    status = raw_status.strip() if isinstance(raw_status, str) else ""
+        raw_status = doc.value("status", default="")
+        return raw_status.strip() if isinstance(raw_status, str) else ""
+
+    doc, revision, status = mutate_card(
+        path,
+        _apply,
+        action="release",
+        expect_revision=expect,
+    )
     return {
         "card_id": str(doc.value("id", default=card_id)),
+        "revision": revision,
         "owner": "",
         "status": status,
         "path": _rel_path(path, project),
@@ -920,10 +960,18 @@ _ROOT_PROP = {
     "description": "Project root containing cartable/ (omitted when the server is pinned with --root).",
 }
 
+_EXPECT_REVISION_PROP = {
+    "type": "string",
+    "description": (
+        "Card revision from cartable_show, cartable_list, cartable_receipt_lookup, "
+        "or the previous write response. Fails with revision_stale if the card changed on disk."
+    ),
+}
+
 _TOOL_SPECS: tuple[dict[str, Any], ...] = (
     {
         "name": "cartable_list",
-        "description": "List Cartable cards with id, status, owner, title, and path.",
+        "description": "List Cartable cards with id, revision, status, owner, title, and path.",
         "read_only": True,
         "orchestrator_only": False,
         "idempotent": True,
@@ -1150,12 +1198,14 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "description": "Update non-permission fields and sections (title, repo, base, budget, memory, roles, outcome, scope, acceptance, context, rollback, decision, evidence, delivery) on an existing card (requires --allow-mutations and orchestrator role).",
         "read_only": False,
         "orchestrator_only": True,
+        "supports_expect_revision": True,
         "idempotent": False,
         "handler": _handle_update,
         "inputSchema": {
             "type": "object",
             "properties": {
                 "card_id": {"type": "string"},
+                "expect_revision": _EXPECT_REVISION_PROP,
                 "title": {"type": "string"},
                 "repo": {"type": "string"},
                 "base": {"type": "string"},
@@ -1213,6 +1263,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "description": "Append a contract section-5 receipt for planner, worker, verifier, or orchestrator (requires --allow-mutations; human role refused).",
         "read_only": False,
         "orchestrator_only": False,
+        "supports_expect_revision": True,
         "idempotent": False,
         "handler": _handle_receipt,
         "inputSchema": {
@@ -1257,13 +1308,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                         "fails with idempotency_conflict."
                     ),
                 },
-                "expect_revision": {
-                    "type": "string",
-                    "description": (
-                        "Optional revision from cartable_show or cartable_receipt_lookup. "
-                        "A new write fails with revision_stale if the card changed."
-                    ),
-                },
+                "expect_revision": _EXPECT_REVISION_PROP,
                 "root": _ROOT_PROP,
             },
             "required": ["card_id", "role", "who"],
@@ -1275,12 +1320,14 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "description": "Move a card to a contract state as an agent role (requires --allow-mutations; enforces done verifier, session independence, and memory gates).",
         "read_only": False,
         "orchestrator_only": False,
+        "supports_expect_revision": True,
         "idempotent": False,
         "handler": _handle_status,
         "inputSchema": {
             "type": "object",
             "properties": {
                 "card_id": {"type": "string"},
+                "expect_revision": _EXPECT_REVISION_PROP,
                 "state": {"type": "string", "enum": list(STATES)},
                 "as_role": {"type": "string", "enum": list(AGENT_ROLES)},
                 "strict_session": {
@@ -1298,12 +1345,14 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "description": "Claim ownership of a card and move ready to in_progress (requires --allow-mutations and orchestrator role).",
         "read_only": False,
         "orchestrator_only": True,
+        "supports_expect_revision": True,
         "idempotent": False,
         "handler": _handle_claim,
         "inputSchema": {
             "type": "object",
             "properties": {
                 "card_id": {"type": "string"},
+                "expect_revision": _EXPECT_REVISION_PROP,
                 "owner": {"type": "string"},
                 "root": _ROOT_PROP,
             },
@@ -1316,12 +1365,14 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "description": "Release ownership of a card held by owner (requires --allow-mutations and orchestrator role).",
         "read_only": False,
         "orchestrator_only": True,
+        "supports_expect_revision": True,
         "idempotent": False,
         "handler": _handle_release,
         "inputSchema": {
             "type": "object",
             "properties": {
                 "card_id": {"type": "string"},
+                "expect_revision": _EXPECT_REVISION_PROP,
                 "owner": {"type": "string"},
                 "root": _ROOT_PROP,
             },
@@ -1343,11 +1394,21 @@ def list_tools(config: ServerConfig | None = None) -> list[dict[str, Any]]:
                 continue
             if spec["orchestrator_only"] and "orchestrator" not in config.allowed_roles:
                 continue
+        schema = spec["inputSchema"]
+        if (
+            config is not None
+            and config.require_expect_revision
+            and spec.get("supports_expect_revision")
+        ):
+            required = list(schema.get("required", ()))
+            if "expect_revision" not in required:
+                required.append("expect_revision")
+            schema = {**schema, "required": required}
         tools.append(
             {
                 "name": spec["name"],
                 "description": spec["description"],
-                "inputSchema": spec["inputSchema"],
+                "inputSchema": schema,
                 "annotations": {
                     "readOnlyHint": spec["read_only"],
                     "destructiveHint": False,
@@ -1378,7 +1439,7 @@ def run_tool(
     try:
         return handler(arguments, cfg)
     except ReceiptRefused as exc:
-        raise ToolError(exc.reason, str(exc)) from exc
+        raise ToolError(exc.reason, str(exc), exc.details or None) from exc
     except CartableError as exc:
         raise ToolError("cartable_error", str(exc)) from exc
 
@@ -1533,6 +1594,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=f"Comma-separated agent roles permitted for receipts and status (subset of: {', '.join(AGENT_ROLES)}).",
     )
+    parser.add_argument(
+        "--require-expect-revision",
+        action="store_true",
+        help="Require expect_revision on every mutation of an existing card.",
+    )
     return parser
 
 
@@ -1549,6 +1615,7 @@ def main(argv: list[str] | None = None) -> int:
                 root=args.root,
                 allow_mutations=args.allow_mutations,
                 allowed_roles=parsed,
+                require_expect_revision=args.require_expect_revision,
             )
         except ValueError as exc:
             parser.error(str(exc))
@@ -1557,6 +1624,7 @@ def main(argv: list[str] | None = None) -> int:
             root=args.root,
             allow_mutations=args.allow_mutations,
             allowed_roles=allowed_roles,
+            require_expect_revision=args.require_expect_revision,
         )
     return serve(config=config)
 

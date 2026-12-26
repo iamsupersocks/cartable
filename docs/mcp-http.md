@@ -23,7 +23,7 @@ Start the server:
 cartable-mcp-http --root /path/to/project --token-file ~/.config/cartable/token --port 8765
 ```
 
-It listens on `http://127.0.0.1:8765/mcp` as a single read-only profile named `default`. Add `--allow-mutations` (and optionally `--allowed-roles`) to enable write tools for that profile, exactly as with `cartable-mcp`. `--quiet` turns off request logging on stderr.
+It listens on `http://127.0.0.1:8765/mcp` as a single read-only profile named `default`. Add `--allow-mutations` (and optionally `--allowed-roles` and `--require-expect-revision`) to enable write tools for that profile, exactly as with `cartable-mcp`. `--quiet` turns off request logging on stderr.
 
 ## Profiles
 

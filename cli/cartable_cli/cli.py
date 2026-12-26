@@ -9,7 +9,6 @@ import sys
 
 from cartable_cli import __version__
 from cartable_cli.cards import (
-    DECISIONS_MD,
     GRANTS,
     ROLES,
     STATES,
@@ -40,7 +39,6 @@ from cartable_cli.cards import (
     save_document,
     set_owner,
     slugify,
-    template_bytes,
     today,
     update_card,
     validate_prefix,
@@ -59,9 +57,10 @@ from cartable_cli.receipts import (
     REFUSED_EXIT,
     ReceiptRefused,
     build_request,
-    card_lock,
     creation_lock,
+    init_cartable,
     lookup_payload,
+    mutate_card,
     receipt_payload,
     receipt_results,
     record_receipt,
@@ -156,6 +155,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--delivery",
         default=None,
         help="merge|deploy|publish=required|n/a, comma-separated",
+    )
+    update.add_argument(
+        "--expect-revision",
+        default=None,
+        help="optional revision from show; refuse the write with exit 3 if the card changed",
     )
     update.set_defaults(func=cmd_update)
 
@@ -256,6 +260,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="approver name; required when cartable/approvers.md exists",
     )
+    grant.add_argument(
+        "--expect-revision",
+        default=None,
+        help="optional revision from show; refuse the write with exit 3 if the card changed",
+    )
     grant.set_defaults(func=cmd_grant)
 
     status = sub.add_parser("status", parents=[common], help="move a card to a contract state")
@@ -268,6 +277,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="require explicit, distinct '- Session:' ids on worker and verifier receipts for "
         "done, and refuse when the worker's session also closes",
     )
+    status.add_argument(
+        "--expect-revision",
+        default=None,
+        help="optional revision from show; refuse the write with exit 3 if the card changed",
+    )
     status.set_defaults(func=cmd_status)
 
     claim = sub.add_parser(
@@ -277,6 +291,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     claim.add_argument("card_id")
     claim.add_argument("--owner", required=True, help="person claiming the card")
+    claim.add_argument(
+        "--expect-revision",
+        default=None,
+        help="optional revision from show; refuse the write with exit 3 if the card changed",
+    )
     claim.set_defaults(func=cmd_claim)
 
     release = sub.add_parser(
@@ -286,6 +305,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     release.add_argument("card_id")
     release.add_argument("--owner", required=True, help="current owner")
+    release.add_argument(
+        "--expect-revision",
+        default=None,
+        help="optional revision from show; refuse the write with exit 3 if the card changed",
+    )
     release.set_defaults(func=cmd_release)
 
     check = sub.add_parser(
@@ -389,22 +413,11 @@ def main(argv: list[str] | None = None) -> int:
 
 def cmd_init(args: argparse.Namespace) -> None:
     _project, cartable = resolve_layout(args.root)
-    cards = cartable / "cards"
-    memory = cartable / "memory"
-    cards.mkdir(parents=True, exist_ok=True)
-    memory.mkdir(parents=True, exist_ok=True)
-    template = cards / "_template.md"
-    decisions = memory / "decisions.md"
-    if template.exists():
-        print(f"unchanged {display_path(template)}")
-    else:
-        template.write_bytes(template_bytes())
-        print(f"created {display_path(template)}")
-    if decisions.exists():
-        print(f"unchanged {display_path(decisions)}")
-    else:
-        decisions.write_text(DECISIONS_MD, encoding="utf-8", newline="\n")
-        print(f"created {display_path(decisions)}")
+    template = cartable / "cards" / "_template.md"
+    decisions = cartable / "memory" / "decisions.md"
+    template_status, decisions_status = init_cartable(cartable)
+    print(f"{template_status} {display_path(template)}")
+    print(f"{decisions_status} {display_path(decisions)}")
 
 
 def cmd_open(args: argparse.Namespace) -> None:
@@ -431,7 +444,12 @@ def cmd_open(args: argparse.Namespace) -> None:
             if not outcome:
                 raise CartableError("outcome is empty")
             doc.set_section("Outcome", outcome)
-        save_document(doc, path)
+        try:
+            save_document(doc, path)
+        except OSError as exc:
+            raise CartableError(
+                f"cannot write {path.name}: {exc.strerror or 'write failed'}"
+            ) from exc
     print(display_path(path))
 
 
@@ -451,9 +469,9 @@ def cmd_update(args: argparse.Namespace) -> None:
     delivery = None
     if args.delivery is not None:
         delivery = parse_delivery_arg(args.delivery)
-    with card_lock(path):
-        doc = load_document(path)
-        update_card(
+
+    def _apply(doc: Document) -> list[str]:
+        return update_card(
             doc,
             title=args.title,
             repo=args.repo,
@@ -471,7 +489,13 @@ def cmd_update(args: argparse.Namespace) -> None:
             delivery=delivery,
             day=today(),
         )
-        save_document(doc, path)
+
+    mutate_card(
+        path,
+        _apply,
+        action="update",
+        expect_revision=args.expect_revision,
+    )
     print(display_path(path))
 
 
@@ -606,8 +630,8 @@ def cmd_grant(args: argparse.Namespace) -> None:
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
     who = grant_who(cartable, args.by)
-    with card_lock(path):
-        doc = load_document(path)
+
+    def _apply(doc: Document) -> None:
         if name == "deploy" and is_granted(value):
             rollback = rollback_problem(doc)
             if rollback is not None:
@@ -629,7 +653,13 @@ def cmd_grant(args: argparse.Namespace) -> None:
             day=today(),
         )
         doc.append_to_section("Receipts", block)
-        save_document(doc, path)
+
+    mutate_card(
+        path,
+        _apply,
+        action="grant",
+        expect_revision=args.expect_revision,
+    )
     print(display_path(path))
 
 
@@ -644,16 +674,23 @@ def cmd_status(args: argparse.Namespace) -> None:
         raise CartableError(f"role {args.role} cannot move a card to {args.state}")
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    warning = None
-    with card_lock(path):
-        doc = load_document(path)
+
+    def _apply(doc: Document) -> str | None:
+        warning = None
         if args.state == "done":
             problems = done_problems(doc.text(), strict_session=args.strict_session)
             if problems:
                 raise CartableError("refusing done: " + "; ".join(problems))
             warning = closing_warning(iter_receipts(doc.text()))
         doc.set_scalar("status", args.state)
-        save_document(doc, path)
+        return warning
+
+    _doc, _rev, warning = mutate_card(
+        path,
+        _apply,
+        action="status",
+        expect_revision=args.expect_revision,
+    )
     print(f"{args.card_id} {args.state}")
     if warning is not None:
         print(f"warning: {warning}", file=sys.stderr)
@@ -663,8 +700,8 @@ def cmd_claim(args: argparse.Namespace) -> None:
     name = _person(args.owner, "owner")
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    with card_lock(path):
-        doc = load_document(path)
+
+    def _apply(doc: Document) -> None:
         status = _status(doc)
         if status == "draft":
             raise CartableError("refusing claim: a draft card cannot be claimed")
@@ -677,13 +714,18 @@ def cmd_claim(args: argparse.Namespace) -> None:
             raise CartableError(f"refusing claim: card is owned by {current}")
         # Same owner again is a no-op, except a ready card still moves to in_progress.
         if current == name and status != "ready":
-            print(display_path(path))
             return
         set_owner(doc, name)
         if status == "ready":
             doc.set_scalar("status", "in_progress")
         doc.append_to_section("Receipts", _owner_receipt(name, f"claimed by {name}"))
-        save_document(doc, path)
+
+    mutate_card(
+        path,
+        _apply,
+        action="claim",
+        expect_revision=args.expect_revision,
+    )
     print(display_path(path))
 
 
@@ -691,8 +733,8 @@ def cmd_release(args: argparse.Namespace) -> None:
     name = _person(args.owner, "owner")
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
-    with card_lock(path):
-        doc = load_document(path)
+
+    def _apply(doc: Document) -> None:
         current = owner_name(doc)
         if not current:
             raise CartableError("refusing release: card has no owner")
@@ -700,7 +742,13 @@ def cmd_release(args: argparse.Namespace) -> None:
             raise CartableError(f"refusing release: card is owned by {current}")
         set_owner(doc, "")
         doc.append_to_section("Receipts", _owner_receipt(name, f"released by {name}"))
-        save_document(doc, path)
+
+    mutate_card(
+        path,
+        _apply,
+        action="release",
+        expect_revision=args.expect_revision,
+    )
     print(display_path(path))
 
 
