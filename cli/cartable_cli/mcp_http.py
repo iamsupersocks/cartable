@@ -138,6 +138,7 @@ def make_profile(
     allow_mutations: bool = False,
     allowed_roles: Iterable[str] | None = None,
     allowed_signers: str | None = None,
+    require_expect_revision: bool = False,
 ) -> Profile:
     if not isinstance(name, str) or not _PROFILE_NAME.match(name):
         raise ConfigError(f"invalid profile name {name!r}; use [a-z][a-z0-9_-]{{0,31}}")
@@ -153,6 +154,7 @@ def make_profile(
             allowed_roles=roles,
             remote=True,
             allowed_signers=allowed_signers,
+            require_expect_revision=require_expect_revision,
         )
     except ValueError as exc:
         raise ConfigError(f"profile {name}: {exc}") from exc
@@ -166,6 +168,7 @@ def load_profiles(
     server_allow_mutations: bool,
     server_roles: frozenset[str],
     allowed_signers: str | None = None,
+    require_expect_revision: bool = False,
 ) -> list[Profile]:
     """Load ``{"profiles": [...]}``; each profile is capped by the server flags."""
     profiles_path = Path(path).expanduser()
@@ -215,6 +218,7 @@ def load_profiles(
             allow_mutations=allow,
             allowed_roles=roles,
             allowed_signers=allowed_signers,
+            require_expect_revision=require_expect_revision,
         )
         if profile.name in names:
             raise ConfigError(f"duplicate profile name {profile.name}")
@@ -771,6 +775,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Out-of-repo SSH allowed_signers file used by cartable_verify_grants.",
     )
     parser.add_argument(
+        "--require-expect-revision",
+        action="store_true",
+        help="Require expect_revision on every mutation of an existing card.",
+    )
+    parser.add_argument(
         "--allowed-host",
         action="append",
         default=[],
@@ -824,6 +833,7 @@ def profiles_from_args(args: argparse.Namespace) -> list[Profile]:
                 allow_mutations=args.allow_mutations,
                 allowed_roles=roles,
                 allowed_signers=args.allowed_signers,
+                require_expect_revision=args.require_expect_revision,
             )
         ]
     if args.profiles:
@@ -833,6 +843,7 @@ def profiles_from_args(args: argparse.Namespace) -> list[Profile]:
             server_allow_mutations=args.allow_mutations,
             server_roles=roles,
             allowed_signers=args.allowed_signers,
+            require_expect_revision=args.require_expect_revision,
         )
     raise ConfigError("authentication is required: pass --token-file or --profiles")
 

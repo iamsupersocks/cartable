@@ -69,11 +69,13 @@ cartable list --status draft
 
 ### show
 
-Print a short frontmatter summary, the card `revision` (SHA-256 of the card text as read, after CRLF and CR line endings become LF; for `receipt --expect-revision`), and the last receipt. The sample receipt inside the template comment is not a receipt.
+Print a short frontmatter summary, the card `revision` (SHA-256 of the card text as read, after CRLF and CR line endings become LF; used with `--expect-revision`), and the last receipt. The sample receipt inside the template comment is not a receipt.
 
 ```bash
 cartable show 0001
 ```
+
+Every command that mutates an existing card (`update`, `receipt`, `grant`, `status`, `claim`, `release`) accepts `--expect-revision <hex>`. If the card changed on disk after that revision was read, the command writes nothing, exits with status `3`, and instructs the caller to read the card again before retrying.
 
 ### receipt
 

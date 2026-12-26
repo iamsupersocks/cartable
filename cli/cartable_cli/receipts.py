@@ -17,7 +17,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator, TypeVar
 
 try:
     import fcntl
@@ -25,6 +25,7 @@ except ImportError:
     fcntl = None
 
 from cartable_cli.cards import (
+    DECISIONS_MD,
     OPTIONAL_STATE_KEYS,
     ROLES,
     STATE_KEYS,
@@ -42,10 +43,14 @@ from cartable_cli.cards import (
     one_line,
     read_text,
     render_receipt,
+    template_bytes,
+    write_bytes_exclusive,
     write_text,
 )
 from cartable_cli.errors import CartableError
 from cartable_cli.frontmatter import Document
+
+_T = TypeVar("_T")
 
 REFUSED_EXIT = 3
 EXPORT_SCHEMA = "cartable.receipt_results.v1"
@@ -69,14 +74,24 @@ _LOCK_ATTEMPTS = 64
 
 
 class ReceiptRefused(CartableError):
-    """A guarded receipt write that did not write, or whose outcome is unknown."""
+    """A guarded card write that did not write, or whose outcome is unknown."""
 
-    def __init__(self, reason: str, message: str) -> None:
+    def __init__(
+        self,
+        reason: str,
+        message: str,
+        *,
+        details: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(message, code=REFUSED_EXIT)
         self.reason = reason
+        self.details = details or {}
 
-    def to_payload(self) -> dict[str, str]:
-        return {"error": self.reason, "message": str(self)}
+    def to_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"error": self.reason, "message": str(self)}
+        if self.details:
+            payload["details"] = dict(self.details)
+        return payload
 
 
 @dataclass(frozen=True)
@@ -271,6 +286,85 @@ def _acquire(path: Path) -> int:
     raise CartableError(f"cannot lock {path.name}: the card kept changing")
 
 
+def init_cartable(cartable: Path) -> tuple[str, str]:
+    """Atomically create ``_template.md`` and ``decisions.md`` under ``creation_lock``."""
+    cards = cartable / "cards"
+    memory = cartable / "memory"
+    try:
+        cards.mkdir(parents=True, exist_ok=True)
+        memory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CartableError(
+            f"cannot create cartable directories: {exc.strerror or 'mkdir failed'}"
+        ) from exc
+    template = cards / "_template.md"
+    decisions = memory / "decisions.md"
+    with creation_lock(cards):
+        try:
+            template_status = (
+                "created"
+                if write_bytes_exclusive(template, template_bytes())
+                else "unchanged"
+            )
+            decisions_status = (
+                "created"
+                if write_bytes_exclusive(decisions, DECISIONS_MD.encode("utf-8"))
+                else "unchanged"
+            )
+        except OSError as exc:
+            raise CartableError(
+                f"cannot initialize cartable files: {exc.strerror or 'write failed'}"
+            ) from exc
+    return template_status, decisions_status
+
+
+def mutate_card(
+    path: Path,
+    mutator: Callable[[Document], _T],
+    *,
+    action: str,
+    expect_revision: str | None = None,
+) -> tuple[Document, str, _T]:
+    """Read, optionally verify ``expect_revision``, mutate, and save one card under lock.
+
+    When ``expect_revision`` does not match the current card text on disk, raises
+    :class:`ReceiptRefused` with reason ``revision_stale`` (exit code 3) without
+    writing anything. When ``mutator`` leaves the document unchanged, skips the
+    write and returns the current revision.
+    """
+    if expect_revision is not None:
+        validate_revision(expect_revision)
+    with card_lock(path, required=expect_revision is not None):
+        text = read_text(path)
+        current = revision_of(text)
+        if expect_revision is not None and expect_revision != current:
+            raise ReceiptRefused(
+                "revision_stale",
+                f"refusing {action}: the card changed after the expected revision "
+                f"was read (expected {expect_revision[:12]}, current {current[:12]}); "
+                "nothing was written; read the card again before retrying",
+                details={
+                    "expected_revision": expect_revision,
+                    "current_revision": current,
+                },
+            )
+        doc = Document.parse(text, path)
+        before_lines = list(doc.lines)
+        result = mutator(doc)
+        if doc.lines != before_lines:
+            new_text = doc.text()
+            try:
+                write_text(path, new_text)
+            except OSError as exc:
+                raise CartableError(
+                    f"cannot write {path.name}: {exc.strerror or 'write failed'}"
+                ) from exc
+            new_revision = revision_of(new_text)
+        else:
+            new_revision = current
+        return doc, new_revision, result
+
+
 def _block_text(text: str, start: int, end: int) -> str:
     lines = text.split("\n")[start:end]
     while lines and lines[-1].strip() == "":
@@ -420,6 +514,10 @@ def record_receipt(
                 "revision_stale",
                 "refusing receipt: the card changed after the expected revision was read; "
                 "nothing was written; read the card again before writing a new receipt",
+                details={
+                    "expected_revision": expect_revision,
+                    "current_revision": current,
+                },
             )
         fields = {
             "role": request.role,

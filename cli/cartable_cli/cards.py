@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
+import secrets
+import stat
 from dataclasses import dataclass, field
 from datetime import date
 from importlib.resources import files
@@ -237,14 +240,100 @@ def read_text(path: Path) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def write_text(path: Path, text: str) -> None:
+def _create_unique_temp(parent: Path, name: str, mode: int) -> tuple[int, Path]:
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    for _ in range(32):
+        candidate = parent / f".{name}.{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(candidate, flags, mode)
+            return fd, candidate
+        except FileExistsError:
+            continue
+    raise OSError(errno.EEXIST, f"cannot allocate temporary file for {name}")
+
+
+def _write_bytes_atomic(path: Path, data: bytes, *, exclusive: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    with open(temporary, "wb") as handle:
-        handle.write(text.encode("utf-8"))
-        handle.flush()
-        os.fsync(handle.fileno())
-    temporary.replace(path)
+    existing_mode: int | None = None
+    if not exclusive:
+        try:
+            existing_mode = stat.S_IMODE(path.stat().st_mode) & 0o777
+        except FileNotFoundError:
+            existing_mode = None
+    # Pass 0o666 for new files so the kernel applies the process umask atomically.
+    create_mode = 0o600 if existing_mode is not None else 0o666
+    tmp_path: Path | None = None
+    try:
+        fd, tmp_path = _create_unique_temp(path.parent, path.name, create_mode)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            if existing_mode is not None and hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), existing_mode)
+            os.fsync(handle.fileno())
+        if exclusive:
+            try:
+                os.link(tmp_path, path)
+            except OSError as exc:
+                if exc.errno == errno.EEXIST:
+                    raise FileExistsError(
+                        errno.EEXIST, os.strerror(errno.EEXIST), str(path)
+                    ) from exc
+                if exc.errno in {
+                    errno.EXDEV,
+                    errno.EPERM,
+                    errno.ENOSYS,
+                    errno.EOPNOTSUPP,
+                }:
+                    ex_flags = (
+                        os.O_WRONLY
+                        | os.O_CREAT
+                        | os.O_EXCL
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_BINARY", 0)
+                    )
+                    ex_fd = os.open(path, ex_flags, 0o666)
+                    try:
+                        with os.fdopen(ex_fd, "wb") as handle:
+                            handle.write(data)
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                    except BaseException:
+                        try:
+                            path.unlink()
+                        except OSError:
+                            pass
+                        raise
+                else:
+                    raise
+        else:
+            os.replace(tmp_path, path)
+            tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def write_text(path: Path, text: str) -> None:
+    _write_bytes_atomic(path, text.encode("utf-8"), exclusive=False)
+
+
+def write_bytes_exclusive(path: Path, data: bytes) -> bool:
+    """Atomically create ``path`` only if absent. Return True if created, False if existing."""
+    try:
+        _write_bytes_atomic(path, data, exclusive=True)
+        return True
+    except FileExistsError:
+        return False
 
 
 def load_document(path: Path) -> Document:

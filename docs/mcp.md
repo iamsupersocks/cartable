@@ -27,13 +27,14 @@ To let several clients share one running backend by URL, use `cartable-mcp-http`
 - **No `human` role over MCP.** `cartable_receipt` and `cartable_status` accept only `planner`, `worker`, `verifier`, and `orchestrator`.
 - **Optional role scoping.** Pass `--allowed-roles worker` for a worker profile or `--allowed-roles verifier` for a verifier profile. Orchestrator-only card management tools (`cartable_init`, `cartable_open`, `cartable_update`, `cartable_claim`, `cartable_release`) are both hidden from `tools/list` and refused at call time when `orchestrator` is not enabled.
 - **Pinned `--root`.** When `--root /path/to/project` is passed at startup, per-call `root` overrides are refused so a tool call cannot name another project. This server follows symbolic links found inside `cartable/`, so point it at a checkout you trust. `cartable-mcp-http` refuses links that leave the root.
+- **Optimistic locking (`expect_revision` / `--require-expect-revision`).** Every card read (`cartable_list`, `cartable_show`) and card write (`cartable_open`, `cartable_update`, `cartable_receipt`, `cartable_status`, `cartable_claim`, `cartable_release`) returns the card's current SHA-256 `revision`. Passing `expect_revision` on any existing-card mutation checks the on-disk revision under a per-card lock and refuses stale writes with `revision_stale` (`details.expected_revision`, `details.current_revision`) without writing. Pass `--require-expect-revision` at startup to require `expect_revision` on every mutation of an existing card (`expect_revision_required` when omitted).
 - **Boundary note:** `cartable-mcp` enforces these rules on the MCP surface, not on direct shell or file-editing tools. If an agent can also edit `cartable/cards/*.md` directly on disk, run `cartable verify-grants --allowed-signers <out-of-repo-file>` in CI (or use a level-1 board with separate accounts) so unsigned or rogue-signed permission edits, revoked-grant merge replays, post-grant `Outcome`/`Scope`/`Rollback` edits, and `approvers.md` tampering fail closed.
 
 ## Tools
 
 | Tool | Mode | Purpose |
 | --- | --- | --- |
-| `cartable_list` | read-only | List cards (`id`, `status`, `owner`, `title`, `path`), optional `status` filter |
+| `cartable_list` | read-only | List cards (`id`, `revision`, `status`, `owner`, `title`, `path`), optional `status` filter |
 | `cartable_show` | read-only | Structured card summary, permissions, last receipt, `revision` (SHA-256 of the card text, after CRLF and CR become LF), and optional full `body` |
 | `cartable_check` | read-only | Lint one card or all cards (`ok`, `findings` with `path`, `line`, `message`, optional `strict_session`; `warnings`, only when a card was closed by the session that did the work) |
 | `cartable_next` | read-only | Next step for one card. Same object as `cartable_explain`. Does not run the step. |
@@ -43,12 +44,12 @@ To let several clients share one running backend by URL, use `cartable-mcp-http`
 | `cartable_receipt_lookup` | read-only | Report whether an `idempotency_key` is recorded on one card: `status` is `recorded`, `not_recorded`, or `uncertain` (never a success), plus the current `revision`. Does not write. |
 | `cartable_receipt_export` | read-only | Shareable receipt results with closed values only (role, state keys, state values, `state_ok`, counts). No card id, title, path, date, names, sessions, candidates, keys, or free text. |
 | `cartable_init` | mutation (orchestrator) | Create `cartable/cards/_template.md` and `cartable/memory/decisions.md` if missing |
-| `cartable_open` | mutation (orchestrator) | Open a new `draft` card with `title`, optional `outcome` and `prefix` |
-| `cartable_update` | mutation (orchestrator) | Update non-permission fields and sections (`title`, `repo`, `base`, `budget`, `memory`, `roles`, `outcome`, `scope`, `acceptance`, `context`, `rollback`, `decision`, `evidence`, `delivery`). A `delivery` object checks each allowed key and its exact value; a comma inside a value does not become another field. |
+| `cartable_open` | mutation (orchestrator) | Open a new `draft` card with `title`, optional `outcome` and `prefix`; returns `revision` |
+| `cartable_update` | mutation (orchestrator) | Update non-permission fields and sections (`title`, `repo`, `base`, `budget`, `memory`, `roles`, `outcome`, `scope`, `acceptance`, `context`, `rollback`, `decision`, `evidence`, `delivery`) with optional `expect_revision`; returns `revision`. A `delivery` object checks each allowed key and its exact value; a comma inside a value does not become another field. |
 | `cartable_receipt` | mutation | Append a contract section-5 receipt (`planner`, `worker`, `verifier`, `orchestrator`, optional `session`, `pin_contract`, and optional `merged`). Optional `idempotency_key` and `expect_revision` make retries safe; the result adds `outcome` (`written` or `replayed`) and `revision`. |
-| `cartable_status` | mutation | Move a card's state (`done` requires `orchestrator`, the shared evidence decision, no session id shared by the worker and the verifier, and valid `memory`; `warning` in the result when the orchestrator receipt after the work has the worker's session, or the same `Who` without both session ids) |
-| `cartable_claim` | mutation (orchestrator) | Claim ownership of a card (`ready → in_progress`) |
-| `cartable_release` | mutation (orchestrator) | Release ownership of a card |
+| `cartable_status` | mutation | Move a card's state with optional `expect_revision`; returns `revision` (`done` requires `orchestrator`, the shared evidence decision, no session id shared by the worker and the verifier, and valid `memory`; `warning` in the result when the orchestrator receipt after the work has the worker's session, or the same `Who` without both session ids) |
+| `cartable_claim` | mutation (orchestrator) | Claim ownership of a card (`ready → in_progress`) with optional `expect_revision`; returns `revision` |
+| `cartable_release` | mutation (orchestrator) | Release ownership of a card with optional `expect_revision`; returns `revision` |
 
 ## Safe receipt retries
 
