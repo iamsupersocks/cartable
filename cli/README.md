@@ -259,6 +259,8 @@ Lint one card, or every card except `_template.md`. Exit status is non-zero when
 
 A `done` card closed from the session that did the work prints a `warning:` line on stderr and does not change the exit status. With `--strict-session` it is an error.
 
+A worker receipt reporting `published=yes` or `deployed=yes` also prints a non-blocking warning unless an earlier verifier receipt records `verified=yes` for the same explicit Result candidate in a distinct, named session (the last decisive verdict for that candidate wins). A later verification does not erase the warning. `cartable_check` over MCP includes these findings in `warnings`. This checks the recorded evidence; it does not prove that the effect occurred or grant permission to perform it.
+
 ```bash
 cartable check
 cartable check 0001
