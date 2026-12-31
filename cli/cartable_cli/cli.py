@@ -777,7 +777,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             continue
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         findings.extend(
-            check_text(path, text, approvers=allowed, strict_session=args.strict_session)
+            check_text(path, text, approvers=allowed, strict_session=args.strict_session, notes=notes)
         )
         if not args.strict_session:
             notes.extend(closing_notes(path, text))

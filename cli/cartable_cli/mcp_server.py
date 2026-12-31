@@ -413,7 +413,7 @@ def _handle_check(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
             continue
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         findings.extend(
-            check_text(path, text, approvers=allowed, strict_session=strict_session)
+            check_text(path, text, approvers=allowed, strict_session=strict_session, notes=notes)
         )
         if not strict_session:
             notes.extend(closing_notes(path, text))

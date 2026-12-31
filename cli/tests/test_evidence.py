@@ -113,6 +113,67 @@ def test_repository_card_stays_valid_and_guidance_hides_prose():
     assert (REPO / "cartable" / "cards" / "0001-rate-limit-login.md").read_bytes() == before
 
 
+def test_retry_budget_counts_refusals_until_a_human_receipt(project: Path, monkeypatch):
+    path = _prepare(project, monkeypatch)
+    _mark(project, "in_progress")
+    root = ["--root", str(project)]
+    code, _, err = invoke([*root, "update", "0001", "--budget", "PRIVATE_BUDGET two retries"])
+    assert code == 0, err
+    for candidate in ("commit:abc1234", "commit:def5678"):
+        _worker(project, candidate)
+        _verifier(project, candidate, _STATE_UNKNOWN)
+        _verifier(project, candidate, _STATE_FAIL)
+    before = path.read_bytes()
+    payload = _guidance(project)
+    note = "Verifier refusals since last human receipt: 2"
+    assert payload["reason"] == "qa_rejected"
+    assert note in payload["next"] and "budget" in payload["next"]
+    line = load_document(path).scalar("budget").line + 1
+    for flags in ([], ["--strict-session"]):
+        code, out, err = invoke([*root, "check", "0001", *flags])
+        assert code == 0 and not out
+        assert err.startswith("warning: ") and f":{line}: {note}" in err
+        assert "PRIVATE_BUDGET" not in err + json.dumps(payload)
+    assert path.read_bytes() == before
+
+    _receipt(project, "--role", "human", "--who", "human", "--did", "Reviewed the work")
+    assert invoke([*root, "check", "0001"]) == (0, "", "")
+    assert "refusals" not in _guidance(project)["next"]
+    _verifier(project, "commit:def5678", _STATE_FAIL)
+    assert "Verifier refusals since last human receipt: 1" in _guidance(project)["next"]
+    _verifier(project, "commit:def5678")
+    assert invoke([*root, "check", "0001"]) == (0, "", "")
+    assert _guidance(project)["reason"] == "eligible"
+
+
+def test_retry_budget_mcp_warning_is_advisory_and_only_counts_verifiers(project: Path, monkeypatch):
+    path = _prepare(project, monkeypatch)
+    _mark(project, "review")
+    code, _, err = invoke(["--root", str(project), "update", "0001", "--budget", "PRIVATE_BUDGET"])
+    assert code == 0, err
+    _receipt(project, "--role", "worker", "--who", "Harness B", "--state", _STATE_FAIL)
+    _verifier(project, "commit:def5678", _STATE_FAIL)
+    before = path.read_bytes()
+    cfg = mcp.ServerConfig(root=str(project), allow_mutations=False)
+
+    def call(name: str) -> dict:
+        reply = mcp.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": name, "arguments": {"card_id": "0001"}}},
+            cfg,
+        )
+        assert not reply["result"]["isError"]
+        return reply["result"]["structuredContent"]
+
+    check = call("cartable_check")
+    assert check["ok"] and check["finding_count"] == 0
+    warning = check["warnings"][0]["message"]
+    assert "Verifier refusals since last human receipt: 1" in warning
+    assert "PRIVATE_BUDGET" not in warning
+    assert warning in call("cartable_next")["next"]
+    assert path.read_bytes() == before
+
+
 def test_refusal_new_worker_and_later_fail_stay_blocked(project: Path, monkeypatch):
     path = _prepare(project, monkeypatch)
     _mark(project, "in_progress")
@@ -121,6 +182,7 @@ def test_refusal_new_worker_and_later_fail_stay_blocked(project: Path, monkeypat
     refused = _guidance(project)
     assert refused["reason"] == "qa_rejected"
     assert refused["owner_role"] == "worker"
+    assert "budget" not in refused["next"]
     code, _out, err = invoke(
         ["--root", str(project), "status", "0001", "done", "--as", "orchestrator"]
     )
