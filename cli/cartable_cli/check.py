@@ -106,6 +106,7 @@ def check_text(
     approvers: set[str] | None = None,
     *,
     strict_session: bool = False,
+    notes: list[Finding] | None = None,
 ) -> list[Finding]:
     try:
         doc = Document.parse(text)
@@ -210,6 +211,10 @@ def check_text(
             )
 
     decision = decide_evidence(doc, receipts, strict_session=strict_session)
+    if notes is not None and decision.retry_note:
+        budget = doc.scalar("budget")
+        if budget is not None:
+            notes.append(Finding(path, budget.line + 1, decision.retry_note))
     if status == "done":
         line = status_field.line + 1 if status_field is not None else 1
         already_reported = {error for receipt in receipts for error in receipt.state_errors}

@@ -831,6 +831,7 @@ class EvidenceDecision:
     schema_problems: list[str]
     guidance: dict[str, object]
     qa_accepted: bool = False
+    retry_note: str | None = None
 
 
 def _parse_binding(
@@ -1280,6 +1281,25 @@ def _shown_card_id(doc: Document) -> str:
     return ""
 
 
+def _retry_budget_note(doc: Document, receipts: list[Receipt]) -> str | None:
+    """Count receipts across worker attempts without interpreting or echoing the budget."""
+    budget = doc.value("budget")
+    if not isinstance(budget, str) or not budget.strip():
+        return None
+    refusals = 0
+    for receipt in reversed(receipts):
+        if receipt.role == "human":
+            break
+        if receipt.role == "verifier" and receipt.state.get("verified") == "failed":
+            refusals += 1
+    if not refusals:
+        return None
+    return (
+        f"Verifier refusals since last human receipt: {refusals}. "
+        "Check the budget before retrying. If exhausted, request human review."
+    )
+
+
 def decide_evidence(
     doc: Document, receipts: list[Receipt], *, strict_session: bool
 ) -> EvidenceDecision:
@@ -1547,6 +1567,14 @@ def decide_evidence(
         accepted_candidate=_candidate_ref(worker_candidate),
         memory_blocked=not memory_ok(doc.value("memory", default="")),
     )
+    retry_note = None
+    if reason == "qa_rejected" and status in {"in_progress", "review"}:
+        retry_note = _retry_budget_note(doc, receipts)
+        if retry_note:
+            next_step = (
+                f"Worker: verified=failed. {retry_note} "
+                "If a retry is allowed, add a new worker receipt, then a new verifier."
+            )
     guidance: dict[str, object] = {
         "id": card_id,
         "status": _shown_status(status),
@@ -1562,6 +1590,7 @@ def decide_evidence(
         schema_problems=schema,
         guidance=guidance,
         qa_accepted=qa_accepted,
+        retry_note=retry_note,
     )
 
 

@@ -221,6 +221,8 @@ The card still closes, with a `warning:` on stderr, when the last orchestrator r
 
 Print the next step for one card. The command does not run that step, grant a permission, or write memory.
 
+When a verifier rejects work on an `in_progress` or `review` card with a budget, `next` and `explain` show how many verifier receipts recorded `verified=failed` since the last human receipt (or since the card began). Changing workers or candidates does not reset that count. Compare it with the card's budget before retrying. Cartable neither prints the budget text nor infers a limit from it.
+
 ```bash
 cartable next 0001
 cartable next 0001 --json
@@ -258,6 +260,8 @@ cartable release 0001 --owner alice
 Lint one card, or every card except `_template.md`. Exit status is non-zero when there is an error. Each error is `file:line: message`, suitable for CI. Pass `--strict-session` to require explicit, distinct `- Session:` lines on worker and verifier receipts for `done` cards.
 
 A `done` card closed from the session that did the work prints a `warning:` line on stderr and does not change the exit status. With `--strict-session` it is an error.
+
+The retry reminder from `next` appears as a warning at the budget line. It never changes the exit status, including with `--strict-session`.
 
 ```bash
 cartable check
