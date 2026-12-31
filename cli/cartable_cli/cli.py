@@ -49,6 +49,7 @@ from cartable_cli.check import (
     closing_notes,
     done_problems,
     duplicate_findings,
+    publication_notes,
 )
 from cartable_cli.errors import CartableError
 from cartable_cli.frontmatter import Document
@@ -779,6 +780,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         findings.extend(
             check_text(path, text, approvers=allowed, strict_session=args.strict_session)
         )
+        notes.extend(publication_notes(path, text))
         if not args.strict_session:
             notes.extend(closing_notes(path, text))
     selected = {path.resolve() for path in paths}

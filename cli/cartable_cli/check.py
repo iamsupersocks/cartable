@@ -16,6 +16,8 @@ from cartable_cli.cards import (
     is_granted,
     is_positive_grant,
     iter_receipts,
+    parse_candidate,
+    records_grant,
     load_document,
     memory_ok,
     rollback_problem,
@@ -258,3 +260,43 @@ def closing_notes(path: Path, text: str) -> list[Finding]:
     if problem is None:
         return []
     return [Finding(path, status.line + 1, f"done card: {problem}")]
+
+
+def publication_notes(path: Path, text: str) -> list[Finding]:
+    """Worker delivery needs an earlier, independent verdict on its exact result.
+
+    This is visibility into receipts, not proof of an external effect or a new
+    permission gate. A later verifier cannot retrospectively clear a warning.
+    """
+    receipts = iter_receipts(text)
+    notes: list[Finding] = []
+    for index, receipt in enumerate(receipts):
+        if receipt.role != "worker" or records_grant(receipt):
+            continue
+        effects = [key for key in ("published", "deployed") if receipt.state.get(key) == "yes"]
+        if not effects:
+            continue
+        candidate = parse_candidate(receipt.result)
+        worker_session = receipt.session.casefold()
+        accepted = False
+        if candidate is not None and not receipt.binding_errors and worker_session:
+            for previous in reversed(receipts[:index]):
+                if previous.role != "verifier" or records_grant(previous):
+                    continue
+                if parse_candidate(previous.base) != candidate:
+                    continue
+                if previous.state.get("verified") not in {"yes", "failed"}:
+                    continue
+                verifier_session = previous.session.casefold()
+                accepted = (
+                    previous.state.get("verified") == "yes"
+                    and not previous.state_errors
+                    and not previous.binding_errors
+                    and verifier_session not in {"", "same", "self", worker_session}
+                )
+                break
+        if not accepted:
+            line = (receipt.state_line if receipt.state_line is not None else receipt.start) + 1
+            for effect in effects:
+                notes.append(Finding(path, line, f"worker receipt has {effect}=yes without earlier independent verification of its Result"))
+    return notes

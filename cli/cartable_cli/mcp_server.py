@@ -64,6 +64,7 @@ from cartable_cli.check import (
     closing_notes,
     done_problems,
     duplicate_findings,
+    publication_notes,
 )
 from cartable_cli.cli import open_prefix
 from cartable_cli.errors import CartableError
@@ -415,6 +416,7 @@ def _handle_check(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
         findings.extend(
             check_text(path, text, approvers=allowed, strict_session=strict_session)
         )
+        notes.extend(publication_notes(path, text))
         if not strict_session:
             notes.extend(closing_notes(path, text))
     selected = {path.resolve() for path in paths}
