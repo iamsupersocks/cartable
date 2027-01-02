@@ -185,6 +185,18 @@ Any agent picking up a card, in a new session or another harness:
 3. Reopens only the decisions that a new instruction invalidates.
 4. If the card is not enough to continue, writes the missing information as a question on the card and moves it to `human_review`. It does not guess at a decision that changes the outcome.
 
+### A send times out
+
+The card calls for one release announcement in a public channel. The send timed out before the orchestrator got a link back. The last receipt says `published=unknown`.
+
+Read the latest instructions and honour any human stop. A card can stay open after a job ends. Check whether the original job is still running, then look for that release's announcement in the intended channel.
+
+- **The exact announcement is there.** Record its link and `published=yes` for the accepted result. Resume at the first missing step without posting again.
+- **The job ended and the service rejected the send before posting.** Retry only if the current grant covers another attempt.
+- **Delivery is uncertain.** An empty search can miss a send still in progress. Keep `published=unknown`, record what you checked and leave the send unresolved. Independent work can continue.
+
+A timeout grants no permission to cancel, restart or resend.
+
 ## 8. What needs a card
 
 A change can skip the card when all of these are true: it touches one file, it does nothing beyond what was asked, it leaves the agent no real choice to make, it is easy to revert, and its check is obvious (a typo, a one-line fix with a test that already covers it). Everything else gets a card.
